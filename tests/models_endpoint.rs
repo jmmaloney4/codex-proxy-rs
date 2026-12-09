@@ -37,7 +37,7 @@ async fn models_served_verbatim_without_spark() {
     let parsed: Value = serde_json::from_str(MODELS_JSON).expect("valid json");
     assert_eq!(parsed["object"], "list");
     let data = parsed["data"].as_array().expect("data array");
-    assert_eq!(data.len(), 63);
+    assert_eq!(data.len(), 71);
 
     let ids: Vec<&str> = data.iter().map(|m| m["id"].as_str().unwrap()).collect();
     // Spark is not-planned (ADR 004) and filtered from the dump.
@@ -58,6 +58,18 @@ async fn models_served_verbatim_without_spark() {
         "gpt-5.6-luna",
         // gpt-6 family.
         "gpt-6-astra",
+        // 6.2 (current flagship).
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        // 6.1.
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        // base gpt-6 tiers.
+        "gpt-6-sol",
+        "gpt-6-luna",
+        // daybreak.
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
     ] {
         assert!(ids.contains(&expected), "missing {expected}");
     }
