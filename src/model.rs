@@ -19,6 +19,15 @@ pub const GPT5_6_SOL: &str = "gpt-5.6-sol";
 pub const GPT5_6_TERRA: &str = "gpt-5.6-terra";
 pub const GPT5_6_LUNA: &str = "gpt-5.6-luna";
 pub const GPT6_ASTRA: &str = "gpt-6-astra";
+pub const GPT6_SOL: &str = "gpt-6-sol";
+pub const GPT6_LUNA: &str = "gpt-6-luna";
+pub const GPT6_1_SOL: &str = "gpt-6.1-sol";
+pub const GPT6_1_TERRA: &str = "gpt-6.1-terra";
+pub const GPT6_2_SOL: &str = "gpt-6.2-sol";
+pub const GPT6_2_ASTRA: &str = "gpt-6.2-astra";
+pub const GPT_DAYBREAK_BLUE: &str = "gpt-daybreak-blue-latest";
+pub const GPT_DAYBREAK_RED: &str = "gpt-daybreak-red-latest";
+pub const CODEX_AUTO_REVIEW: &str = "codex-auto-review";
 pub const GPT5_CODEX_MINI: &str = "gpt-5-codex-mini";
 pub const GPT5_1_CODEX_MINI: &str = "gpt-5.1-codex-mini";
 pub const GPT5_4_MINI: &str = "gpt-5.4-mini";
@@ -34,7 +43,16 @@ const EFFORT_SUFFIXES: &[&str] = &[
 /// level. Stripping first would rewrite it to `gpt-5.1-codex` and silently
 /// serve a weaker model than the caller asked for.
 const KNOWN_MODELS: &[&str] = &[
+    GPT6_2_SOL,
+    GPT6_2_ASTRA,
+    GPT6_1_SOL,
+    GPT6_1_TERRA,
+    GPT6_SOL,
+    GPT6_LUNA,
+    GPT_DAYBREAK_BLUE,
+    GPT_DAYBREAK_RED,
     GPT6_ASTRA,
+    CODEX_AUTO_REVIEW,
     GPT5_6_SOL,
     GPT5_6_TERRA,
     GPT5_6_LUNA,
@@ -66,14 +84,17 @@ fn model_allowed_efforts(model: &str) -> Option<&'static [&'static str]> {
         GPT5 => &["minimal", "low", "medium", "high"],
         GPT5_2 | GPT5_4 | GPT5_4_MINI | GPT5_2_CODEX | GPT5_3_CODEX | GPT5_3_CODEX_SPARK
         | GPT5_5 => &["low", "medium", "high", "xhigh"],
-        // The 5.6 tiers and gpt-6-astra reach past `xhigh`. Sets mirror
+        // The 5.6 tiers and the gpt-6 line reach past `xhigh`. Sets mirror
         // `supported_reasoning_levels` in openai/codex
-        // `codex-rs/models-manager/models.json` (rust-v0.155.0); luna is the
-        // one tier without `ultra`.
-        GPT6_ASTRA | GPT5_6_SOL | GPT5_6_TERRA => {
+        // `codex-rs/models-manager/models.json` (rust-v0.174.0); luna and
+        // auto-review are the tiers without `ultra`.
+        GPT6_ASTRA | GPT6_SOL | GPT6_1_SOL | GPT6_1_TERRA | GPT6_2_SOL | GPT6_2_ASTRA
+        | GPT_DAYBREAK_BLUE | GPT5_6_SOL | GPT5_6_TERRA => {
             &["low", "medium", "high", "xhigh", "max", "ultra"]
         }
-        GPT5_6_LUNA => &["low", "medium", "high", "xhigh", "max"],
+        GPT6_LUNA | GPT_DAYBREAK_RED | GPT5_6_LUNA | CODEX_AUTO_REVIEW => {
+            &["low", "medium", "high", "xhigh", "max"]
+        }
         GPT5_CODEX => &["minimal", "low", "medium", "high"],
         GPT5_1 | GPT5_1_CODEX => &["low", "medium", "high"],
         GPT5_1_CODEX_MAX => &["low", "medium", "high", "xhigh"],
@@ -84,9 +105,11 @@ fn model_allowed_efforts(model: &str) -> Option<&'static [&'static str]> {
 
 fn model_default_effort(model: &str) -> Option<&'static str> {
     Some(match model {
-        GPT5_1 | GPT5_1_CODEX | GPT5_1_CODEX_MAX | GPT5_6_SOL | GPT6_ASTRA => "low",
+        GPT5_1 | GPT5_1_CODEX | GPT5_1_CODEX_MAX | GPT5_6_SOL | GPT6_ASTRA | GPT6_1_SOL
+        | GPT6_1_TERRA | GPT6_2_SOL | GPT6_2_ASTRA | GPT_DAYBREAK_BLUE => "low",
         GPT5_2 | GPT5_4 | GPT5_4_MINI | GPT5_2_CODEX | GPT5_3_CODEX | GPT5_5 | GPT5_CODEX_MINI
-        | GPT5_1_CODEX_MINI | GPT5_6_TERRA | GPT5_6_LUNA => "medium",
+        | GPT5_1_CODEX_MINI | GPT5_6_TERRA | GPT5_6_LUNA | GPT6_SOL | GPT6_LUNA
+        | GPT_DAYBREAK_RED | CODEX_AUTO_REVIEW => "medium",
         GPT5_3_CODEX_SPARK => "high",
         _ => return None,
     })
@@ -97,10 +120,9 @@ fn model_default_effort(model: &str) -> Option<&'static str> {
 /// Whether an (already-lowercased) id names something in the gpt-6 family.
 ///
 /// Deliberately narrower than `starts_with("gpt-6")`, which would also swallow
-/// `gpt-60` and `gpt-6experimental` and serve them as astra. Accepts the bare
-/// alias, the `gpt-6-<tier>` shape the 6 line uses today, and `gpt-6.<n>` so a
-/// future point release stays in its family instead of falling through to the
-/// generic gpt-5 fallback.
+/// `gpt-60` and `gpt-6experimental`. Accepts the bare alias, the `gpt-6-<tier>`
+/// shape the 6 line uses today, and `gpt-6.<n>` so a future point release
+/// stays in its family instead of falling through to the generic gpt-5 fallback.
 fn is_gpt6_family(id: &str) -> bool {
     id == "gpt-6" || id.starts_with("gpt-6-") || id.starts_with("gpt-6.")
 }
@@ -164,7 +186,26 @@ pub fn normalize_model(model: &str) -> &'static str {
     // bottom of this function, which would silently serve a much weaker model.
     // The bare `gpt-6` / `gpt-5.6` aliases resolve to each family's flagship.
     if is_gpt6_family(lower) {
-        return GPT6_ASTRA;
+        // Newest subfamily first: an unrecognized 6.2 variant stays in 6.2,
+        // an unrecognized 6.1 variant stays in 6.1, and anything older or
+        // future (`gpt-6.3-*`, bare `gpt-6`) resolves to the newest known
+        // flagship rather than silently downgrading to an older tier.
+        if lower.starts_with("gpt-6.2") || lower == "gpt-6" {
+            return GPT6_2_SOL;
+        }
+        if lower.starts_with("gpt-6.1") {
+            return GPT6_1_SOL;
+        }
+        return GPT6_2_SOL;
+    }
+    if lower.starts_with("gpt-daybreak") {
+        // `-latest` is part of the id (`gpt-daybreak-blue-latest`), so both
+        // the bare and suffixed shapes land on the same two catalog models.
+        return if lower.contains("red") {
+            GPT_DAYBREAK_RED
+        } else {
+            GPT_DAYBREAK_BLUE
+        };
     }
     if lower == "gpt-5.6" || lower.starts_with("gpt-5.6-") {
         return GPT5_6_SOL;
@@ -223,9 +264,7 @@ pub fn normalize_model(model: &str) -> &'static str {
 /// Validate and normalize a reasoning effort string.
 ///
 /// Returns the canonical effort level, or empty string for invalid input.
-/// `"none"` maps to `"low"`. `max` and `ultra` are the two levels the 5.6
-/// tiers and gpt-6-astra added above `xhigh`; `clamp_reasoning_effort_for_model`
-/// is what keeps them off the models that do not accept them.
+/// `"none"` maps to `"low"`.
 ///
 /// Port of Go `normalizeReasoningEffort`.
 pub fn normalize_reasoning_effort(effort: &str) -> &'static str {
@@ -455,6 +494,117 @@ mod tests {
         // "gpt-5.6-pro" is not a real tier; we assert it resolves to the bare
         // family alias (gpt-5.6) → sol, NOT to gpt-5.
         assert_eq!(normalize_model("gpt-5.6-pro"), GPT5_6_SOL);
+    }
+
+    // ---- gpt-6 / gpt-6.1 / gpt-6.2 / daybreak families ----
+
+    #[test]
+    fn normalize_model_gpt6_bare_resolves_to_newest_flagship() {
+        assert_eq!(normalize_model("gpt-6"), GPT6_2_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt62_sol_base() {
+        assert_eq!(normalize_model("gpt-6.2-sol"), GPT6_2_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt62_sol_with_effort_suffix() {
+        assert_eq!(normalize_model("gpt-6.2-sol-ultra"), GPT6_2_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt62_astra_base() {
+        assert_eq!(normalize_model("gpt-6.2-astra"), GPT6_2_ASTRA);
+    }
+
+    #[test]
+    fn normalize_model_gpt61_sol_base() {
+        assert_eq!(normalize_model("gpt-6.1-sol"), GPT6_1_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt61_terra_base() {
+        assert_eq!(normalize_model("gpt-6.1-terra"), GPT6_1_TERRA);
+    }
+
+    #[test]
+    fn normalize_model_gpt61_terra_with_effort_suffix() {
+        assert_eq!(normalize_model("gpt-6.1-terra-max"), GPT6_1_TERRA);
+    }
+
+    #[test]
+    fn normalize_model_gpt6_sol_base() {
+        assert_eq!(normalize_model("gpt-6-sol"), GPT6_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt6_luna_base() {
+        assert_eq!(normalize_model("gpt-6-luna"), GPT6_LUNA);
+    }
+
+    #[test]
+    fn normalize_model_gpt6_luna_with_effort_suffix() {
+        assert_eq!(normalize_model("gpt-6-luna-max"), GPT6_LUNA);
+    }
+
+    #[test]
+    fn normalize_model_gpt61_unknown_tier_stays_in_61() {
+        // An unrecognized 6.1 variant must not collapse to the 6.2 flagship
+        // (which would silently change the model) nor to gpt-5.
+        assert_eq!(normalize_model("gpt-6.1-future"), GPT6_1_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt62_unknown_tier_stays_in_62() {
+        assert_eq!(normalize_model("gpt-6.2-future"), GPT6_2_SOL);
+    }
+
+    #[test]
+    fn normalize_model_gpt6_family_future_point_release_resolves_to_flagship() {
+        // gpt-6.3-* (not yet a known family) resolves to the newest known
+        // flagship rather than collapsing to gpt-5.
+        assert_eq!(normalize_model("gpt-6.3-future"), GPT6_2_SOL);
+    }
+
+    #[test]
+    fn normalize_model_daybreak_blue_base() {
+        assert_eq!(normalize_model("gpt-daybreak-blue-latest"), GPT_DAYBREAK_BLUE);
+    }
+
+    #[test]
+    fn normalize_model_daybreak_red_base() {
+        assert_eq!(normalize_model("gpt-daybreak-red-latest"), GPT_DAYBREAK_RED);
+    }
+
+    #[test]
+    fn normalize_model_daybreak_with_effort_suffix() {
+        // `-latest` is part of the model id, not an effort suffix, so the
+        // effort rides after it and strips back to the bare id.
+        assert_eq!(
+            normalize_model("gpt-daybreak-blue-latest-ultra"),
+            GPT_DAYBREAK_BLUE
+        );
+        assert_eq!(
+            normalize_model("gpt-daybreak-red-latest-max"),
+            GPT_DAYBREAK_RED
+        );
+    }
+
+    #[test]
+    fn normalize_model_daybreak_without_latest_suffix_stays_in_family() {
+        assert_eq!(normalize_model("gpt-daybreak-blue"), GPT_DAYBREAK_BLUE);
+        assert_eq!(normalize_model("gpt-daybreak-red"), GPT_DAYBREAK_RED);
+    }
+
+    #[test]
+    fn normalize_model_codex_auto_review() {
+        assert_eq!(normalize_model("codex-auto-review"), CODEX_AUTO_REVIEW);
+    }
+
+    #[test]
+    fn normalize_model_gpt62_sol_uppercase() {
+        assert_eq!(normalize_model("GPT-6.2-SOL"), GPT6_2_SOL);
     }
 
     #[test]
@@ -731,20 +881,16 @@ mod tests {
     }
 
     #[test]
-    fn normalize_model_gpt6_bare_resolves_to_astra() {
-        assert_eq!(normalize_model("gpt-6"), GPT6_ASTRA);
-    }
-
-    #[test]
     fn normalize_model_gpt6_unknown_variant_does_not_collapse_to_gpt5() {
         // The defect this guard exists for: before gpt-6 was known, every
         // 6-series id fell through to the generic gpt-5 fallback and was served
         // as gpt-5 with no error to the caller.
-        assert_eq!(normalize_model("gpt-6-nova"), GPT6_ASTRA);
+        assert_eq!(normalize_model("gpt-6-nova"), GPT6_2_SOL);
         assert_ne!(normalize_model("gpt-6-nova"), GPT5);
-        // A future point release stays in the family too.
-        assert_eq!(normalize_model("gpt-6.1"), GPT6_ASTRA);
-        assert_eq!(normalize_model("gpt-6.1-nova"), GPT6_ASTRA);
+        // A future point release stays in its subfamily; unrecognized 6.1 goes
+        // to the 6.1 flagship (sol).
+        assert_eq!(normalize_model("gpt-6.1"), GPT6_1_SOL);
+        assert_eq!(normalize_model("gpt-6.1-nova"), GPT6_1_SOL);
     }
 
     #[test]
