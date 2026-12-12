@@ -20,16 +20,18 @@ pub const UPSTREAM_URL: &str = "https://chatgpt.com/backend-api/codex/responses"
 /// header is too old.
 ///
 /// This default tracks `numtide/llm-agents.nix`'s `packages/codex` version
-/// (currently 0.174.0), which mirrors the latest `openai/codex` release, but
+/// (currently 0.177.3), which mirrors the latest `openai/codex` release, but
 /// operators can override it at runtime via `CODEX_PROXY_CODEX_CLI_VERSION` /
 /// `--codex-cli-version`.
 ///
-/// The gpt-6.2/daybreak models entered the bundled catalog by 0.174.0, so the
-/// default clears the version gate for every model this proxy knows. The exact
+/// gpt-6.3-astra declares `minimal_client_version: 0.177.0` in the bundled
+/// catalog (rust-v0.177.3 `codex-rs/models-manager/models.json`), the highest
+/// floor of any model this proxy knows, so the default clears the version gate
+/// for all of them. The exact
 /// minimum the *backend* enforces is not published; if a future model 400s
 /// with "requires a newer version of Codex", bump this (or the env override)
 /// rather than patching call sites.
-pub const DEFAULT_CODEX_CLI_VERSION: &str = "0.174.0";
+pub const DEFAULT_CODEX_CLI_VERSION: &str = "0.177.3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamError {
