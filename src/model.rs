@@ -25,6 +25,7 @@ pub const GPT6_1_SOL: &str = "gpt-6.1-sol";
 pub const GPT6_1_TERRA: &str = "gpt-6.1-terra";
 pub const GPT6_2_SOL: &str = "gpt-6.2-sol";
 pub const GPT6_2_ASTRA: &str = "gpt-6.2-astra";
+pub const GPT6_3_ASTRA: &str = "gpt-6.3-astra";
 pub const GPT_DAYBREAK_BLUE: &str = "gpt-daybreak-blue-latest";
 pub const GPT_DAYBREAK_RED: &str = "gpt-daybreak-red-latest";
 pub const CODEX_AUTO_REVIEW: &str = "codex-auto-review";
@@ -33,7 +34,14 @@ pub const GPT5_1_CODEX_MINI: &str = "gpt-5.1-codex-mini";
 pub const GPT5_4_MINI: &str = "gpt-5.4-mini";
 
 const EFFORT_SUFFIXES: &[&str] = &[
-    "-ultra", "-xhigh", "-high", "-medium", "-low", "-minimal", "-max",
+    "-persistent",
+    "-ultra",
+    "-xhigh",
+    "-high",
+    "-medium",
+    "-low",
+    "-minimal",
+    "-max",
 ];
 
 /// Every model id this proxy knows, as a single list.
@@ -43,6 +51,7 @@ const EFFORT_SUFFIXES: &[&str] = &[
 /// level. Stripping first would rewrite it to `gpt-5.1-codex` and silently
 /// serve a weaker model than the caller asked for.
 const KNOWN_MODELS: &[&str] = &[
+    GPT6_3_ASTRA,
     GPT6_2_SOL,
     GPT6_2_ASTRA,
     GPT6_1_SOL,
@@ -86,8 +95,18 @@ fn model_allowed_efforts(model: &str) -> Option<&'static [&'static str]> {
         | GPT5_5 => &["low", "medium", "high", "xhigh"],
         // The 5.6 tiers and the gpt-6 line reach past `xhigh`. Sets mirror
         // `supported_reasoning_levels` in openai/codex
-        // `codex-rs/models-manager/models.json` (rust-v0.174.0); luna and
-        // auto-review are the tiers without `ultra`.
+        // `codex-rs/models-manager/models.json` (rust-v0.174.0, gpt-6.3-astra
+        // from rust-v0.177.3); luna and auto-review are the tiers without
+        // `ultra`, and gpt-6.3-astra alone adds `persistent`.
+        GPT6_3_ASTRA => &[
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ],
         GPT6_ASTRA | GPT6_SOL | GPT6_1_SOL | GPT6_1_TERRA | GPT6_2_SOL | GPT6_2_ASTRA
         | GPT_DAYBREAK_BLUE | GPT5_6_SOL | GPT5_6_TERRA => {
             &["low", "medium", "high", "xhigh", "max", "ultra"]
@@ -106,7 +125,7 @@ fn model_allowed_efforts(model: &str) -> Option<&'static [&'static str]> {
 fn model_default_effort(model: &str) -> Option<&'static str> {
     Some(match model {
         GPT5_1 | GPT5_1_CODEX | GPT5_1_CODEX_MAX | GPT5_6_SOL | GPT6_ASTRA | GPT6_1_SOL
-        | GPT6_1_TERRA | GPT6_2_SOL | GPT6_2_ASTRA | GPT_DAYBREAK_BLUE => "low",
+        | GPT6_1_TERRA | GPT6_2_SOL | GPT6_2_ASTRA | GPT6_3_ASTRA | GPT_DAYBREAK_BLUE => "low",
         GPT5_2 | GPT5_4 | GPT5_4_MINI | GPT5_2_CODEX | GPT5_3_CODEX | GPT5_5 | GPT5_CODEX_MINI
         | GPT5_1_CODEX_MINI | GPT5_6_TERRA | GPT5_6_LUNA | GPT6_SOL | GPT6_LUNA
         | GPT_DAYBREAK_RED | CODEX_AUTO_REVIEW => "medium",
@@ -186,10 +205,15 @@ pub fn normalize_model(model: &str) -> &'static str {
     // bottom of this function, which would silently serve a much weaker model.
     // The bare `gpt-6` / `gpt-5.6` aliases resolve to each family's flagship.
     if is_gpt6_family(lower) {
-        // Newest subfamily first: an unrecognized 6.2 variant stays in 6.2,
+        // Newest subfamily first: an unrecognized 6.3 variant stays in 6.3
+        // (astra is its only tier), an unrecognized 6.2 variant stays in 6.2,
         // an unrecognized 6.1 variant stays in 6.1, and anything older or
-        // future (`gpt-6.3-*`, bare `gpt-6`) resolves to the newest known
-        // flagship rather than silently downgrading to an older tier.
+        // future (`gpt-6.4-*`, bare `gpt-6`) resolves to gpt-6.2-sol, the
+        // newest `sol` flagship, rather than silently downgrading to an older
+        // tier.
+        if lower.starts_with("gpt-6.3") {
+            return GPT6_3_ASTRA;
+        }
         if lower.starts_with("gpt-6.2") || lower == "gpt-6" {
             return GPT6_2_SOL;
         }
@@ -276,6 +300,7 @@ pub fn normalize_reasoning_effort(effort: &str) -> &'static str {
         "xhigh" => "xhigh",
         "max" => "max",
         "ultra" => "ultra",
+        "persistent" => "persistent",
         "none" => "low",
         _ => "",
     }
@@ -308,6 +333,27 @@ pub fn clamp_reasoning_effort_for_model(effort: &str, backend_model: &str) -> St
     model_default_effort(backend_model)
         .unwrap_or(effort)
         .to_string()
+}
+
+/// The `reasoning.effort` value to send upstream for a caller's requested
+/// effort on `backend_model`: normalized, clamped to the model's allowed set
+/// (or its default), then spelled the way the Responses API spells it.
+/// Empty means "send no effort".
+///
+/// This is the one place request building should get an effort from, so the
+/// settings-name/wire-name split below cannot be forgotten at a call site.
+/// Today the only split is `persistent` (gpt-6.3-astra), which the Codex CLI
+/// keeps as a local setting name and sends as `disabled`
+/// (openai/codex rust-v0.177.3
+/// `codex-rs/protocol/src/openai_models/reasoning_effort.rs`,
+/// `ReasoningEffort::Persistent => Custom("disabled")`).
+pub fn upstream_reasoning_effort(requested: &str, backend_model: &str) -> String {
+    let clamped =
+        clamp_reasoning_effort_for_model(normalize_reasoning_effort(requested), backend_model);
+    match clamped.as_str() {
+        "persistent" => "disabled".to_string(),
+        _ => clamped,
+    }
 }
 
 #[cfg(test)]
@@ -562,9 +608,69 @@ mod tests {
 
     #[test]
     fn normalize_model_gpt6_family_future_point_release_resolves_to_flagship() {
-        // gpt-6.3-* (not yet a known family) resolves to the newest known
-        // flagship rather than collapsing to gpt-5.
-        assert_eq!(normalize_model("gpt-6.3-future"), GPT6_2_SOL);
+        // gpt-6.4-* (not yet a known family) resolves to the newest known
+        // sol flagship rather than collapsing to gpt-5.
+        assert_eq!(normalize_model("gpt-6.4-future"), GPT6_2_SOL);
+    }
+
+    // ---- gpt-6.3-astra ----
+
+    #[test]
+    fn normalize_model_gpt63_astra_base() {
+        assert_eq!(normalize_model("gpt-6.3-astra"), GPT6_3_ASTRA);
+        assert_eq!(normalize_model("GPT-6.3-ASTRA"), GPT6_3_ASTRA);
+    }
+
+    #[test]
+    fn normalize_model_gpt63_astra_with_effort_suffixes() {
+        for id in [
+            "gpt-6.3-astra-ultra",
+            "gpt-6.3-astra-max",
+            "gpt-6.3-astra-persistent",
+        ] {
+            assert_eq!(normalize_model(id), GPT6_3_ASTRA, "{id}");
+        }
+    }
+
+    #[test]
+    fn normalize_model_gpt63_unknown_tier_stays_in_63() {
+        // Before 6.3 was known this collapsed to gpt-6.2-sol: a different
+        // model the caller never asked for.
+        assert_eq!(normalize_model("gpt-6.3"), GPT6_3_ASTRA);
+        assert_eq!(normalize_model("gpt-6.3-sol"), GPT6_3_ASTRA);
+    }
+
+    #[test]
+    fn clamp_effort_gpt63_astra() {
+        assert_eq!(clamp_reasoning_effort_for_model("", GPT6_3_ASTRA), "low");
+        for e in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
+            assert_eq!(clamp_reasoning_effort_for_model(e, GPT6_3_ASTRA), e, "{e}");
+        }
+        assert_eq!(
+            clamp_reasoning_effort_for_model("minimal", GPT6_3_ASTRA),
+            "low"
+        );
+    }
+
+    #[test]
+    fn persistent_is_gpt63_astra_only() {
+        // Every other model clamps it back to its default instead of sending
+        // the backend an effort it does not accept.
+        assert_eq!(clamp_reasoning_effort_for_model("persistent", GPT6_2_ASTRA), "low");
+        assert_eq!(clamp_reasoning_effort_for_model("persistent", GPT5_6_LUNA), "medium");
+    }
+
+    #[test]
+    fn upstream_reasoning_effort_spells_persistent_as_disabled() {
+        assert_eq!(upstream_reasoning_effort("persistent", GPT6_3_ASTRA), "disabled");
+        assert_eq!(upstream_reasoning_effort("PERSISTENT", GPT6_3_ASTRA), "disabled");
+        assert_eq!(upstream_reasoning_effort("ultra", GPT6_3_ASTRA), "ultra");
+        assert_eq!(upstream_reasoning_effort("", GPT6_3_ASTRA), "low");
+        assert_eq!(upstream_reasoning_effort("none", GPT6_3_ASTRA), "low");
+        // Not a model that knows persistent: its default, never "disabled".
+        assert_eq!(upstream_reasoning_effort("persistent", GPT6_2_SOL), "low");
+        // "disabled" is a wire spelling, not an accepted request value.
+        assert_eq!(upstream_reasoning_effort("disabled", GPT6_3_ASTRA), "low");
     }
 
     #[test]
@@ -1009,6 +1115,7 @@ mod tests {
             ("gpt-6-astra-xhigh", "xhigh"),
             ("gpt-6-astra-max", "max"),
             ("gpt-6-astra-ultra", "ultra"),
+            ("gpt-6.3-astra-persistent", "persistent"),
             ("gpt-5-minimal", "minimal"),
             ("GPT-5.2-HIGH", "high"),
         ] {

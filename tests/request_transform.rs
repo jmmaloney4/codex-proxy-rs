@@ -109,6 +109,49 @@ fn responses_clamps_effort_per_model() {
 }
 
 #[test]
+fn gpt63_astra_persistent_effort_goes_upstream_as_disabled() {
+    // The Codex CLI keeps `persistent` as a setting name and sends `disabled`
+    // (openai/codex rust-v0.177.3 reasoning_effort.rs). Both request paths
+    // must do the same, whichever way the caller spells the request.
+    let mut responses = json!({
+        "instructions": "Do something.",
+        "input": [{
+            "role": "user",
+            "content": [{ "type": "input_text", "text": "Hello" }],
+        }],
+    });
+    let (model, effort) =
+        transform_responses_request_body(&mut responses, "gpt-6.3-astra", "persistent");
+    assert_eq!(model, "gpt-6.3-astra");
+    assert_eq!(effort, "disabled");
+    assert_eq!(responses["model"], json!("gpt-6.3-astra"));
+    assert_eq!(responses["reasoning"]["effort"], json!("disabled"));
+
+    for request in [
+        json!({
+            "model": "gpt-6.3-astra",
+            "reasoning_effort": "persistent",
+            "messages": [{ "role": "user", "content": "hi" }],
+        }),
+        json!({
+            "model": "gpt-6.3-astra-persistent",
+            "messages": [{ "role": "user", "content": "hi" }],
+        }),
+    ] {
+        let body = build_codex_request_body(&request);
+        assert_eq!(body["model"], json!("gpt-6.3-astra"));
+        assert_eq!(body["reasoning"]["effort"], json!("disabled"));
+    }
+
+    // Unspecified effort takes the model default.
+    let body = build_codex_request_body(&json!({
+        "model": "gpt-6.3-astra",
+        "messages": [{ "role": "user", "content": "hi" }],
+    }));
+    assert_eq!(body["reasoning"]["effort"], json!("low"));
+}
+
+#[test]
 fn responses_forces_stream_true_upstream() {
     // The Codex backend rejects a Responses call without `stream: true`
     // (`{"detail":"Stream must be set to true"}`), so the transform must set it

@@ -111,9 +111,8 @@ fn resolve_reasoning_summary(request: &Value) -> Option<Value> {
 /// clamped to the backend model's allowed set.
 fn build_reasoning_settings(request: &Value) -> Value {
     let requested = resolve_reasoning_effort(request);
-    let normalized = model::normalize_reasoning_effort(&requested);
     let backend = model::normalize_model(&resolve_request_model(request));
-    let clamped = model::clamp_reasoning_effort_for_model(normalized, backend);
+    let clamped = model::upstream_reasoning_effort(&requested, backend);
     let summary = resolve_reasoning_summary(request);
 
     let mut settings = Map::new();
@@ -631,9 +630,7 @@ pub fn transform_responses_request_body(
         obj.insert("parallel_tool_calls".to_string(), json!(false));
     }
 
-    let normalized_effort = model::normalize_reasoning_effort(requested_effort);
-    let clamped_effort =
-        model::clamp_reasoning_effort_for_model(normalized_effort, &normalized_model);
+    let clamped_effort = model::upstream_reasoning_effort(requested_effort, &normalized_model);
     let summary = resolve_reasoning_summary(&Value::Object(obj.clone()));
     let mut reasoning_settings = Map::new();
     if let Some(summary) = summary {
