@@ -643,7 +643,15 @@ mod tests {
     #[test]
     fn clamp_effort_gpt63_astra() {
         assert_eq!(clamp_reasoning_effort_for_model("", GPT6_3_ASTRA), "low");
-        for e in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
+        for e in [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ] {
             assert_eq!(clamp_reasoning_effort_for_model(e, GPT6_3_ASTRA), e, "{e}");
         }
         assert_eq!(
@@ -656,14 +664,26 @@ mod tests {
     fn persistent_is_gpt63_astra_only() {
         // Every other model clamps it back to its default instead of sending
         // the backend an effort it does not accept.
-        assert_eq!(clamp_reasoning_effort_for_model("persistent", GPT6_2_ASTRA), "low");
-        assert_eq!(clamp_reasoning_effort_for_model("persistent", GPT5_6_LUNA), "medium");
+        assert_eq!(
+            clamp_reasoning_effort_for_model("persistent", GPT6_2_ASTRA),
+            "low"
+        );
+        assert_eq!(
+            clamp_reasoning_effort_for_model("persistent", GPT5_6_LUNA),
+            "medium"
+        );
     }
 
     #[test]
     fn upstream_reasoning_effort_spells_persistent_as_disabled() {
-        assert_eq!(upstream_reasoning_effort("persistent", GPT6_3_ASTRA), "disabled");
-        assert_eq!(upstream_reasoning_effort("PERSISTENT", GPT6_3_ASTRA), "disabled");
+        assert_eq!(
+            upstream_reasoning_effort("persistent", GPT6_3_ASTRA),
+            "disabled"
+        );
+        assert_eq!(
+            upstream_reasoning_effort("PERSISTENT", GPT6_3_ASTRA),
+            "disabled"
+        );
         assert_eq!(upstream_reasoning_effort("ultra", GPT6_3_ASTRA), "ultra");
         assert_eq!(upstream_reasoning_effort("", GPT6_3_ASTRA), "low");
         assert_eq!(upstream_reasoning_effort("none", GPT6_3_ASTRA), "low");
@@ -675,7 +695,10 @@ mod tests {
 
     #[test]
     fn normalize_model_daybreak_blue_base() {
-        assert_eq!(normalize_model("gpt-daybreak-blue-latest"), GPT_DAYBREAK_BLUE);
+        assert_eq!(
+            normalize_model("gpt-daybreak-blue-latest"),
+            GPT_DAYBREAK_BLUE
+        );
     }
 
     #[test]
