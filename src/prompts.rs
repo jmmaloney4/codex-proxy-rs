@@ -4,7 +4,7 @@
 //! Both strings are embedded via `include_str!` from byte-exact extracts of the
 //! Go source so the request body sent upstream — and the `prompt_cache_key`
 //! derived from it — stays identical to the Go implementation. Editing these
-//! changes upstream behaviour; keep them in sync with the Go source.
+//! changes upstream behavior; keep them in sync with the Go source.
 
 /// The Codex CLI agent system prompt, sent as the request `instructions`.
 /// Verbatim copy of Go `codexInstructionsPrefix()`.

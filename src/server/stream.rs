@@ -123,7 +123,7 @@ pub fn relay_response(resp: reqwest::Response, mode: RelayMode, relay: RelayConf
 /// pod already emits final OpenAI-format bytes (SSE *or* JSON), so there is no
 /// relay/rewrite — just copy status + sanitized headers and pipe the body. The
 /// body stream is lazy, so the pod's own keepalives/`[DONE]` flow through and a
-/// client disconnect drops the stream (cancelling the upstream request).
+/// client disconnect drops the stream (canceling the upstream request).
 pub fn proxy_response(resp: reqwest::Response) -> Response {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let headers = sanitized_headers(resp.headers());
