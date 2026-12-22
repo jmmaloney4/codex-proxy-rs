@@ -103,7 +103,7 @@ impl<R: AsyncBufRead + Unpin> SseEventReader<R> {
             let n = self.reader.read_until(b'\n', &mut self.line).await?;
             if n == 0 || !self.line.ends_with(b"\n") {
                 // EOF — possibly with a final unterminated line (which a
-                // cancelled call may also have left behind when n == 0).
+                // canceled call may also have left behind when n == 0).
                 self.eof = true;
                 if !self.line.is_empty() {
                     let line = self.take_line();
