@@ -73,12 +73,12 @@ The proxy SHALL NOT send an event the upstream did not send in a pass-through st
 The proxy SHALL write a keepalive into an event stream whenever nothing has been written to the client for one keepalive interval.
 
 #### Scenario: The upstream is silent
-- **WHEN** the upstream has sent nothing for one keepalive interval
+- **WHEN** the stream has begun and one keepalive interval passes with nothing written to the client
 - **THEN** the first bytes the client receives are a keepalive
 
 #### Scenario: The upstream resumes after a keepalive
 - **WHEN** the upstream sends an event after one or more keepalives
-- **THEN** the event is sent on and the stream ends as it would have without the keepalives
+- **THEN** the event's output is sent after the keepalives and the stream ends as it would have without them
 
 #### Scenario: Writes keep arriving within the interval
 - **WHEN** the time between two writes to the client stays shorter than the keepalive interval
