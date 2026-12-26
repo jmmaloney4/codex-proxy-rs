@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use codex_proxy_rs::relay::{
@@ -357,4 +359,594 @@ async fn pass_through_emits_keepalive_when_upstream_is_silent() {
         .expect("read rest");
     assert_eq!(rest, "");
     relay.await.expect("join").expect("relay succeeds");
+}
+
+// ---- characterization tests added with the streaming-relay baseline ----------
+//
+// Each test here makes a scenario in openspec/changes/recover-streaming-relay/
+// specs/streaming-relay/spec.md checkable that no earlier test checked, or
+// shows one of that change's design claims. The evidence table in the change's
+// design.md says which test stands for which scenario. None of them changed
+// production code.
+
+/// A reader that records, in a flag its creator keeps, when it is dropped.
+struct DropFlag<R> {
+    inner: R,
+    dropped: Arc<AtomicBool>,
+}
+
+impl<R> DropFlag<R>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    /// Wrap `inner` as a buffered reader the relay takes, and the flag that is
+    /// set once the relay has let go of it.
+    fn new(inner: R) -> (BufReader<Self>, Arc<AtomicBool>) {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let reader = Self {
+            inner,
+            dropped: Arc::clone(&dropped),
+        };
+        (BufReader::new(reader), dropped)
+    }
+}
+
+impl<R> Drop for DropFlag<R> {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for DropFlag<R> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+/// An upstream that yields `prefix` and then fails every read with `message`.
+struct FailingReader {
+    prefix: std::io::Cursor<Vec<u8>>,
+    message: &'static str,
+}
+
+impl FailingReader {
+    fn new(prefix: &[u8], message: &'static str) -> Self {
+        Self {
+            prefix: std::io::Cursor::new(prefix.to_vec()),
+            message,
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for FailingReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if (this.prefix.position() as usize) < this.prefix.get_ref().len() {
+            std::pin::Pin::new(&mut this.prefix).poll_read(cx, buf)
+        } else {
+            std::task::Poll::Ready(Err(std::io::Error::other(this.message)))
+        }
+    }
+}
+
+/// Read from `rx` into `output` until it holds `count` copies of `needle`.
+async fn read_until_count(
+    rx: &mut tokio::io::DuplexStream,
+    output: &mut String,
+    needle: &str,
+    count: usize,
+) {
+    let mut buf = [0u8; 4096];
+    while output.matches(needle).count() < count {
+        let n = rx.read(&mut buf).await.expect("read");
+        assert!(n > 0, "stream ended early; got: {output}");
+        output.push_str(std::str::from_utf8(&buf[..n]).expect("utf8"));
+    }
+}
+
+/// Assert that the sentinel is the last frame of a rewritten `output`.
+fn assert_sentinel_last(output: &str) {
+    assert_eq!(
+        frames(output).last().copied(),
+        Some("data: [DONE]"),
+        "output: {output}"
+    );
+}
+
+/// The `content` of each chat-completion chunk frame in `output`, in order.
+/// `None` for a chunk with no content (the role chunk a delta stream opens
+/// with). The sentinel is not a chunk and is left out.
+fn content_frames(output: &str) -> Vec<Option<String>> {
+    frames(output)
+        .iter()
+        .filter(|frame| frame.starts_with("data: {"))
+        .map(|frame| {
+            frame_json(frame)["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rewrite_upstream_read_error_emits_error_event_then_done() {
+    // A failure while reading the upstream ends a rewritten stream the same
+    // way an event that cannot be interpreted does (ADR 002 §3).
+    let upstream = FailingReader::new(&sse(&[CREATED, TEXT_DELTA]), "upstream broke");
+    let mut output: Vec<u8> = Vec::new();
+    let result = rewrite_sse_stream(
+        BufReader::new(upstream),
+        &mut output,
+        "gpt-5",
+        &RelayConfig::default(),
+    )
+    .await;
+    assert!(matches!(result, Err(RelayError::UpstreamRead(_))));
+
+    let output = String::from_utf8(output).expect("valid utf8");
+    assert!(output.contains(r#""content":"Hello""#), "output: {output}");
+    let frames = frames(&output);
+    let n = frames.len();
+    assert_eq!(
+        frame_json(frames[n - 2])["error"],
+        "stream error: upstream broke"
+    );
+    assert_eq!(frames[n - 1], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn pass_through_upstream_read_error_ends_without_injection() {
+    // ADR 003 §7: nothing is injected into a pass-through stream, on error
+    // either. What was relayed stays; the error is returned to the caller.
+    let upstream = FailingReader::new(&sse(&[CREATED, COMPLETED]), "upstream broke");
+    let mut output: Vec<u8> = Vec::new();
+    let result = pass_through_sse_stream(
+        BufReader::new(upstream),
+        &mut output,
+        &RelayConfig::default(),
+    )
+    .await;
+    assert!(matches!(result, Err(RelayError::UpstreamRead(_))));
+    assert_eq!(
+        String::from_utf8(output).expect("valid utf8"),
+        format!("data: {CREATED}\n\ndata: {COMPLETED}\n\n")
+    );
+}
+
+#[tokio::test]
+async fn pass_through_accepts_crlf_comments_and_multiline_data() {
+    // CRLF line endings, a comment line, and one event split over two data
+    // lines: the event comes back with LF endings and both data lines. The
+    // rewrite counterpart only checks the final sentinel, which a swallowed
+    // event would produce just the same.
+    let input = concat!(
+        ": upstream comment\r\n",
+        "data: {\"type\":\"response.created\",\r\n",
+        "data: \"response\":{\"id\":\"resp_9\"}}\r\n",
+        "\r\n",
+    );
+    let (output, result) = run_pass_through(input.as_bytes()).await;
+    result.expect("relay succeeds");
+    assert_eq!(
+        output,
+        "data: {\"type\":\"response.created\",\ndata: \"response\":{\"id\":\"resp_9\"}}\n\n"
+    );
+}
+
+#[tokio::test]
+async fn rewrite_reads_crlf_comments_and_multiline_data() {
+    // The rewrite twin: the event split over two data lines behind a comment
+    // with CRLF endings is read, not dropped, which only its output can show.
+    let input = concat!(
+        ": upstream comment\r\n",
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":80,\r\n",
+        "data: \"item_id\":\"msg_123\",\"output_index\":1,\"content_index\":0,\"delta\":\"Hello\"}\r\n",
+        "\r\n",
+    );
+    let (output, result) = run_rewrite(input.as_bytes()).await;
+    result.expect("relay succeeds");
+    assert_sentinel_last(&output);
+    assert_eq!(
+        content_frames(&output),
+        vec![None, Some("Hello".to_string())],
+        "output: {output}"
+    );
+}
+
+#[tokio::test]
+async fn pass_through_flushes_trailing_event_without_blank_line() {
+    // No closing empty line and no final newline: the last event is still read.
+    let (output, result) = run_pass_through(b"data: {\"x\":1}").await;
+    result.expect("relay succeeds");
+    assert_eq!(output, "data: {\"x\":1}\n\n");
+}
+
+#[tokio::test]
+async fn rewrite_flushes_trailing_delta_event_without_blank_line() {
+    // The rewrite twin. A trailing `[DONE]` could not tell "the event was
+    // read" from "the end of the stream was seen": the sentinel would be
+    // written either way. A delta event that produces output can.
+    let input = format!("data: {TEXT_DELTA}");
+    let (output, result) = run_rewrite(input.as_bytes()).await;
+    result.expect("relay succeeds");
+    assert_sentinel_last(&output);
+    assert_eq!(
+        content_frames(&output),
+        vec![None, Some("Hello".to_string())],
+        "output: {output}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewrite_keepalive_fires_one_interval_after_the_last_write() {
+    // The keepalive clock counts from the last write to the client, and each
+    // keepalive restarts it. With the clock paused, time moves only when
+    // everything is waiting, so each instant below is exact.
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+    let interval = Duration::from_secs(15);
+
+    let relay = tokio::spawn(async move {
+        rewrite_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            "gpt-5",
+            &RelayConfig {
+                keepalive_interval: interval,
+            },
+        )
+        .await
+    });
+
+    // CREATED produces no output; TEXT_DELTA is the last write before the stall.
+    upstream_tx
+        .write_all(&sse(&[CREATED, TEXT_DELTA]))
+        .await
+        .expect("write events");
+    let start = tokio::time::Instant::now();
+    let mut output = String::new();
+    read_until_count(&mut downstream_rx, &mut output, "\"Hello\"", 1).await;
+    assert!(!output.contains(": ping"), "output: {output}");
+    assert_eq!(tokio::time::Instant::now(), start);
+
+    read_until_count(&mut downstream_rx, &mut output, ": ping", 1).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start + interval,
+        "first keepalive is one interval after the last write"
+    );
+    read_until_count(&mut downstream_rx, &mut output, ": ping", 2).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start + interval * 2,
+        "each keepalive restarts the interval from its own write"
+    );
+
+    // The upstream resumes with an event that produces output. It is sent on
+    // after the keepalives, and the stream then ends as it would have without
+    // them. The sentinel alone could not show this: it is written when the
+    // loop ends, whether or not anything after the keepalives was read.
+    upstream_tx
+        .write_all(&sse(&[COMPLETED, "[DONE]"]))
+        .await
+        .expect("write events");
+    drop(upstream_tx);
+    let mut rest = String::new();
+    downstream_rx
+        .read_to_string(&mut rest)
+        .await
+        .expect("read rest");
+    let resumed = frames(&rest);
+    assert_eq!(resumed.len(), 2, "after the keepalives: {rest}");
+    assert_eq!(
+        frame_json(resumed[0])["choices"][0]["finish_reason"],
+        "stop",
+        "after the keepalives: {rest}"
+    );
+    assert_eq!(resumed[1], "data: [DONE]");
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewrite_keepalive_counts_from_the_last_event_write() {
+    // The interval is measured from the last write to the client: not from
+    // the relay's start, and not from the last upstream event. CREATED
+    // arrives at the start and produces no write; TEXT_DELTA arrives one
+    // second short of a full interval and is written. The first keepalive is
+    // therefore due one interval after that write, two seconds short of two.
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+    let interval = Duration::from_secs(15);
+    let late = interval - Duration::from_secs(1);
+
+    let relay = tokio::spawn(async move {
+        rewrite_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            "gpt-5",
+            &RelayConfig {
+                keepalive_interval: interval,
+            },
+        )
+        .await
+    });
+
+    let start = tokio::time::Instant::now();
+    upstream_tx
+        .write_all(&sse(&[CREATED]))
+        .await
+        .expect("write created");
+    tokio::time::sleep_until(start + late).await;
+    upstream_tx
+        .write_all(&sse(&[TEXT_DELTA]))
+        .await
+        .expect("write delta");
+
+    let mut output = String::new();
+    read_until_count(&mut downstream_rx, &mut output, "\"Hello\"", 1).await;
+    assert!(!output.contains(": ping"), "output: {output}");
+    assert_eq!(tokio::time::Instant::now(), start + late);
+    read_until_count(&mut downstream_rx, &mut output, ": ping", 1).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start + late + interval,
+        "the keepalive is one interval after the last write, not after the relay started"
+    );
+
+    drop(upstream_tx);
+    let mut rest = String::new();
+    downstream_rx
+        .read_to_string(&mut rest)
+        .await
+        .expect("read rest");
+    assert_eq!(rest, "data: [DONE]\n\n");
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pass_through_resumes_after_a_keepalive() {
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+
+    let relay = tokio::spawn(async move {
+        pass_through_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            &RelayConfig::default(),
+        )
+        .await
+    });
+
+    let mut buf = [0u8; 16];
+    let n = downstream_rx.read(&mut buf).await.expect("read keepalive");
+    assert_eq!(&buf[..n], b": ping\n\n");
+
+    // Events sent after a keepalive are relayed, in whole.
+    upstream_tx
+        .write_all(&sse(&[CREATED, COMPLETED]))
+        .await
+        .expect("write events");
+    drop(upstream_tx);
+    let mut rest = String::new();
+    downstream_rx
+        .read_to_string(&mut rest)
+        .await
+        .expect("read rest");
+    assert_eq!(
+        rest,
+        format!("data: {CREATED}\n\ndata: {COMPLETED}\n\n"),
+        "after the keepalive"
+    );
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewrite_keepalive_inside_an_event_loses_nothing() {
+    // The first half of an event arrives, a keepalive interval passes, then
+    // the rest. The keepalive interrupts the read of the event; the event
+    // must still come out whole, after the keepalive.
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+    let interval = Duration::from_secs(15);
+
+    let relay = tokio::spawn(async move {
+        rewrite_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            "gpt-5",
+            &RelayConfig {
+                keepalive_interval: interval,
+            },
+        )
+        .await
+    });
+
+    let marker = "\"sequence_number\":80,";
+    let (head, tail) = TEXT_DELTA.split_once(marker).expect("marker in TEXT_DELTA");
+    assert!(!tail.contains('\n'), "the event is one line: {tail}");
+    let head = format!("data: {head}{marker}");
+    let tail = format!("{}\n\n", tail);
+    let start = tokio::time::Instant::now();
+    upstream_tx
+        .write_all(head.as_bytes())
+        .await
+        .expect("write half");
+    let mut buf = [0u8; 16];
+    let n = downstream_rx.read(&mut buf).await.expect("read keepalive");
+    assert_eq!(&buf[..n], b": ping\n\n");
+    assert_eq!(tokio::time::Instant::now(), start + interval);
+
+    upstream_tx
+        .write_all(tail.as_bytes())
+        .await
+        .expect("write rest");
+    drop(upstream_tx);
+    let mut rest = String::new();
+    downstream_rx
+        .read_to_string(&mut rest)
+        .await
+        .expect("read rest");
+    assert_sentinel_last(&rest);
+    assert_eq!(content_frames(&rest), vec![None, Some("Hello".to_string())]);
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pass_through_keepalive_inside_an_event_loses_nothing() {
+    // The pass-through twin of the test above.
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+    let interval = Duration::from_secs(15);
+
+    let relay = tokio::spawn(async move {
+        pass_through_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            &RelayConfig {
+                keepalive_interval: interval,
+            },
+        )
+        .await
+    });
+
+    let (head, tail) = CREATED.split_at(CREATED.len() / 2);
+    let head = format!("data: {head}");
+    let tail = format!("{}\n\n", tail);
+    let start = tokio::time::Instant::now();
+    upstream_tx
+        .write_all(head.as_bytes())
+        .await
+        .expect("write half");
+    let mut buf = [0u8; 16];
+    let n = downstream_rx.read(&mut buf).await.expect("read keepalive");
+    assert_eq!(&buf[..n], b": ping\n\n");
+    assert_eq!(tokio::time::Instant::now(), start + interval);
+
+    upstream_tx
+        .write_all(tail.as_bytes())
+        .await
+        .expect("write rest");
+    drop(upstream_tx);
+    let mut rest = String::new();
+    downstream_rx
+        .read_to_string(&mut rest)
+        .await
+        .expect("read rest");
+    assert_eq!(rest, format!("data: {CREATED}\n\n"), "after the keepalive");
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pass_through_zero_keepalive_interval_disables_pings() {
+    // The rewrite twin of this test exists; this one covers the pass-through loop.
+    let (mut upstream_tx, upstream_rx) = tokio::io::duplex(64 * 1024);
+    let (downstream_tx, mut downstream_rx) = tokio::io::duplex(64 * 1024);
+
+    let relay = tokio::spawn(async move {
+        pass_through_sse_stream(
+            BufReader::new(upstream_rx),
+            downstream_tx,
+            &RelayConfig {
+                keepalive_interval: Duration::ZERO,
+            },
+        )
+        .await
+    });
+
+    upstream_tx
+        .write_all(b"data: [DONE]\n\n")
+        .await
+        .expect("write done");
+    drop(upstream_tx);
+
+    let mut output = String::new();
+    downstream_rx
+        .read_to_string(&mut output)
+        .await
+        .expect("read output");
+    assert_eq!(output, "data: [DONE]\n\n");
+    assert!(!output.contains(": ping"));
+    relay.await.expect("join").expect("relay succeeds");
+}
+
+#[tokio::test]
+async fn rewrite_stops_when_the_client_is_already_gone() {
+    // A write to a client that closed its side fails; the relay returns that
+    // failure instead of reading the upstream to its end.
+    let (downstream_tx, downstream_rx) = tokio::io::duplex(64);
+    drop(downstream_rx);
+    let input = sse(&[CREATED, TEXT_DELTA, "[DONE]"]);
+    let (upstream, dropped) = DropFlag::new(input.as_slice());
+    let result =
+        rewrite_sse_stream(upstream, downstream_tx, "gpt-5", &RelayConfig::default()).await;
+    assert!(
+        matches!(result, Err(RelayError::DownstreamWrite(_))),
+        "got: {result:?}"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the upstream was not let go of"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rewrite_stops_one_interval_after_a_silent_client_leaves() {
+    // Client gone, upstream silent: nothing is written until the first
+    // keepalive, and its failed write is what notices the client left. The
+    // relay then returns instead of waiting for the upstream, and lets go of
+    // it.
+    let (downstream_tx, downstream_rx) = tokio::io::duplex(64);
+    drop(downstream_rx);
+    let (_silent_tx, silent_rx) = tokio::io::duplex(64);
+    let (upstream, dropped) = DropFlag::new(silent_rx);
+    let interval = RelayConfig::default().keepalive_interval;
+    let start = tokio::time::Instant::now();
+    let result =
+        rewrite_sse_stream(upstream, downstream_tx, "gpt-5", &RelayConfig::default()).await;
+    assert!(
+        matches!(result, Err(RelayError::DownstreamWrite(_))),
+        "got: {result:?}"
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start + interval,
+        "the client is noticed at the first keepalive"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the upstream was not let go of"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pass_through_stops_one_interval_after_a_silent_client_leaves() {
+    // The pass-through twin of the test above.
+    let (downstream_tx, downstream_rx) = tokio::io::duplex(64);
+    drop(downstream_rx);
+    let (_silent_tx, silent_rx) = tokio::io::duplex(64);
+    let (upstream, dropped) = DropFlag::new(silent_rx);
+    let interval = RelayConfig::default().keepalive_interval;
+    let start = tokio::time::Instant::now();
+    let result = pass_through_sse_stream(upstream, downstream_tx, &RelayConfig::default()).await;
+    assert!(
+        matches!(result, Err(RelayError::DownstreamWrite(_))),
+        "got: {result:?}"
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start + interval,
+        "the client is noticed at the first keepalive"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the upstream was not let go of"
+    );
 }

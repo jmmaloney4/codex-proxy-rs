@@ -395,6 +395,16 @@ async fn responses_passes_through_without_done_injection() {
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
+    // Characterization added with the streaming-relay baseline: a pass-through
+    // stream gets the same stream headers a rewritten stream does.
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream; charset=utf-8"
+    );
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
     let body = body_string(resp.into_body()).await;
     assert!(body.contains("response.created"), "body: {body}");
     assert!(body.contains("response.completed"), "body: {body}");
@@ -753,4 +763,92 @@ async fn client_disconnect_cancels_upstream() {
     tokio::time::timeout(std::time::Duration::from_secs(5), tx.closed())
         .await
         .expect("upstream channel did not close after client disconnect");
+}
+
+#[tokio::test]
+async fn client_disconnect_cancels_upstream_in_pass_through() {
+    // The pass-through twin of the test above, with a control: while the
+    // client is still connected the upstream request stays open, so the
+    // closure asserted at the end can only come from the client leaving.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let upstream = MockUpstream::start(vec![MockResponse::Stream(rx)]).await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    tx.send(Ok(Bytes::from(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n",
+    )))
+    .await
+    .unwrap();
+
+    let resp = app
+        .oneshot(authed(
+            Request::post("/v1/responses")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"model": "gpt-5.1-codex", "input": [], "stream": true}).to_string(),
+                ))
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Control: several keepalive intervals pass with the client connected
+    // (keepalive is 50ms in test_state), and the upstream request stays open.
+    let body = resp.into_body().into_data_stream();
+    let closed_early = tokio::time::timeout(std::time::Duration::from_millis(300), tx.closed())
+        .await
+        .is_ok();
+    assert!(
+        !closed_early,
+        "upstream closed while the client was connected"
+    );
+
+    // Drop the response body — the "client disconnect".
+    drop(body);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), tx.closed())
+        .await
+        .expect("upstream channel did not close after client disconnect");
+}
+
+// ---- behavior recorded as a suspected defect, not a requirement ---------------
+//
+// The test here shows what the code does today so that the decision register
+// of openspec/changes/recover-streaming-relay (design.md) rests on an
+// observation. It is cited by no scenario. When the behavior is changed, the
+// test changes with it.
+
+#[tokio::test]
+async fn chat_streaming_gets_only_the_sentinel_when_upstream_answers_json() {
+    // A streamed chat request whose upstream answers 200 with a JSON body.
+    // The body is not an event stream, so the relay finds no event in it.
+    let upstream = MockUpstream::start(vec![MockResponse::Json(
+        r#"{"id":"resp_1","output":[]}"#.to_string(),
+    )])
+    .await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let resp = app
+        .oneshot(chat_request(json!({
+            "model": "gpt-5",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream; charset=utf-8"
+    );
+    let body = body_string(resp.into_body()).await;
+    assert_eq!(body, "data: [DONE]\n\n");
 }
