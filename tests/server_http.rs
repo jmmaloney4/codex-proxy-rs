@@ -770,7 +770,7 @@ async fn client_disconnect_cancels_upstream_in_pass_through() {
     // The pass-through twin of the test above, with a control: while the
     // client is still connected the upstream request stays open, so the
     // closure asserted at the end can only come from the client leaving.
-    let (mut tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     let upstream = MockUpstream::start(vec![MockResponse::Stream(rx)]).await;
     let app = router(test_state(
         &upstream.url,
