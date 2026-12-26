@@ -814,3 +814,41 @@ async fn client_disconnect_cancels_upstream_in_pass_through() {
         .await
         .expect("upstream channel did not close after client disconnect");
 }
+
+// ---- behavior recorded as a suspected defect, not a requirement ---------------
+//
+// The test here shows what the code does today so that the decision register
+// of openspec/changes/recover-streaming-relay (design.md) rests on an
+// observation. It is cited by no scenario. When the behavior is changed, the
+// test changes with it.
+
+#[tokio::test]
+async fn chat_streaming_gets_only_the_sentinel_when_upstream_answers_json() {
+    // A streamed chat request whose upstream answers 200 with a JSON body.
+    // The body is not an event stream, so the relay finds no event in it.
+    let upstream = MockUpstream::start(vec![MockResponse::Json(
+        r#"{"id":"resp_1","output":[]}"#.to_string(),
+    )])
+    .await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let resp = app
+        .oneshot(chat_request(json!({
+            "model": "gpt-5",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream; charset=utf-8"
+    );
+    let body = body_string(resp.into_body()).await;
+    assert_eq!(body, "data: [DONE]\n\n");
+}
