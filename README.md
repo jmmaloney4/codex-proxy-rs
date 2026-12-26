@@ -12,7 +12,7 @@ ADMIN_API_KEY=<proxy key> ANTHROPIC_API_KEY=<chatgpt token> CLAUDE_USER_ID=<acco
 - Listens on `PORT` (default 9879).
 - Clients authenticate to the proxy with `ADMIN_API_KEY` (as `Authorization: Bearer <key>` or `X-API-Key: <key>`) on the data-plane and `/admin/*` routes.
 - `ENV=production` switches logs to JSON; anything else is pretty console output.
-- `nix build` produces the `codex-proxy` binary; `nix develop` gives the dev toolchain.
+- `nix build` produces the `codex-proxy` binary; `nix develop` gives the dev toolchain (Rust, `cargo-nextest`, the OpenSpec CLI).
 
 ### Filesystem credential store (Kubernetes)
 
@@ -41,6 +41,17 @@ codex-proxy --creds-store fs --creds-path /data/auth.json
 - **`gpt-5.3-codex-spark` / WebSocket upstream** — dropped by decision; all models route over HTTP and spark is filtered from `/v1/models`.
 - **macOS keychain credential store, legacy-path migration, `auto` mode** — this port targets Kubernetes; credential modes are `env` (static token) and `fs` (auth.json on a writable volume with in-process OAuth refresh, Phase 5).
 - **Cloudflare Workers / WASM variant.**
+
+## Behavioral specs
+
+[`openspec/`](openspec/) holds the proxy's behavioral specs, one per capability under `openspec/specs/`. A spec states what a client, an operator, or the upstream can observe; a change to that behavior starts as a change under `openspec/changes/`. The repository follows the fleet's [OpenSpec preset](https://github.com/room-of-requirement/openspec-presets), and `openspec/config.yaml` holds what is specific to this repository.
+
+```sh
+nix run .#openspec -- validate --all --strict   # format of changes and specs
+nix flake check                                 # also runs checks.openspec-validate, offline
+```
+
+`openspec validate` checks format only: a passing spec says nothing about whether the code conforms to it. Specs for existing behavior are recovered and ratified capability by capability in [#34](https://github.com/jmmaloney4/codex-proxy-rs/issues/34). Until a capability has a spec under `openspec/specs/`, the code and its tests are still its only description.
 
 ## Provenance and decisions
 
