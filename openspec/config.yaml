@@ -1,0 +1,68 @@
+schema: spec-driven
+presets:
+  - repo: https://github.com/room-of-requirement/openspec-presets
+    sha: 95e4c2e461f95dd7e8e0b96ff8058e0be4e9bcc0
+    use: [fleet]
+
+# This repository's context, rules and lifecycle actions. A change gets the fleet
+# preset's context and rules first, then these. The CLI enforces none of the text
+# below: `openspec validate` checks format, not whether an artifact follows a rule.
+
+context: |
+  codex-proxy-rs is a Rust HTTP proxy. Clients call it over the OpenAI-compatible
+  API (Chat Completions, Responses, models) and it talks to the ChatGPT Codex
+  backend on their behalf. It runs as a backend, which holds one account's
+  credentials and translates requests, or as a router, which forwards to
+  backends and keeps a conversation on one account.
+  A requirement is about what one of three parties observes: a client of the HTTP
+  API (status, headers, body, server-sent events), an operator who configures and
+  runs the proxy (command line, environment, startup refusals, /health, /metrics),
+  or the upstream it calls. Nothing about how that is written in Rust is a
+  requirement: refactoring must never need a spec change.
+  Tests are in tests/ and beside the modules. They bind loopback ports and need
+  no network or real credentials: `cargo test` in `nix develop`. `nix build` does
+  not run them.
+  The Go proxy this was ported from is the behavioral reference. Divergences from
+  it are deliberate and recorded in the ADRs under docs/internal/decisions/. Link
+  an ADR for a decision's reasons instead of restating them.
+
+# Every rule is a quoted scalar: an unquoted ": " inside one makes YAML read the
+# item as a mapping, and the CLI then drops that artifact's rules with a warning
+# that `openspec validate` does not report.
+rules:
+  proposal:
+    - 'Say what already covers the concern today, naming the file, before saying what is missing.'
+    - 'A change that specifies behavior which already exists is a recovered baseline. Say so in the first line of the Story.'
+  specs:
+    - 'Name the mode and endpoint a requirement holds for (backend, router, or both) whenever it does not hold for all of them.'
+    - 'Refer to the model catalog, the prompt text and the forwarded-header set as versioned data. Do not copy them into a requirement as prose.'
+  design:
+    - 'A recovered baseline carries an evidence table with one row per scenario: the source file and symbol that enforce it, the test that asserts it, and that test''s result at the commit the table names.'
+    - 'Where the code, an ADR and the README disagree, or no document says what was intended, put the question in a decision register (a table of open decisions, each with a recommendation). Never resolve it silently in a requirement.'
+  tasks:
+    - 'A recovered baseline ends with one tracked task, "Owner ratification recorded", ticked only when its text links the record the baseline-ratified action asks for.'
+
+lifecycle:
+  actions:
+    baseline-ratified:
+      title: Check a recovered baseline was ratified by its owner
+      description: Archiving publishes a baseline's requirements as true; a person has to have said they are.
+      instructions: |
+        The proposal's Story says whether the change is a recovered baseline. If it
+        is not, change nothing and go on. If it is, run this check before any other
+        archive action, so an unratified change leaves nothing behind.
+        A recovered baseline is archived only after the repository owner has
+        ratified its requirements. Ratification is the owner's own words: a review
+        on the change's pull request, or an answer given in a session, recorded on
+        that pull request with its date and where it was given.
+        Find the record. It is linked from the ticked "Owner ratification recorded"
+        task in tasks.md, or it is on the change's pull request. A comment or
+        review that an agent posted on the owner's behalf does not count. A review
+        of the code alone does not count. Silence does not count. If you are an
+        agent and cannot tell whether words are the owner's, they are not.
+        If there is no record, or the task is missing or unticked, stop and say
+        which is missing. Do not archive, and do not merge glossaries.
+  triggers:
+    - on: change.archive.before
+      action: baseline-ratified
+      mode: auto
