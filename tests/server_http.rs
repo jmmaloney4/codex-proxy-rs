@@ -817,11 +817,12 @@ async fn client_disconnect_cancels_upstream_in_pass_through() {
 
 // ---- an answer that is not an event stream is sent on as it came ------------
 //
-// Openspec change `non-event-stream-answer` (#45). ADR 004 already decides
-// that the Go bug which emptied a non-stream body is not ported; these pin
-// that decision on both streaming endpoints.
+// OpenSpec change `mirror-non-event-stream-answer` (#45). The proxy asks the
+// upstream for a stream whatever the client asked for. When the upstream
+// answers 200 with something else, the client gets that answer as it came.
+// ADR 004 already keeps the Go bug that emptied such a body out of this port.
 
-/// The non-stream answer both tests below send, and expect back unchanged.
+/// The non-stream answer the tests below send, and expect back unchanged.
 const NON_STREAM_ANSWER: &str = r#"{"id":"resp_1","output":[]}"#;
 
 #[tokio::test]
@@ -851,6 +852,34 @@ async fn chat_streaming_mirrors_an_answer_that_is_not_an_event_stream() {
     let body = body_string(resp.into_body()).await;
     assert_eq!(body, NON_STREAM_ANSWER);
     assert!(!body.contains("[DONE]"), "body: {body}");
+    assert_eq!(upstream.hit_count(), 1);
+}
+
+#[tokio::test]
+async fn chat_non_streaming_mirrors_an_answer_that_is_not_an_event_stream() {
+    // Before the fix this request got a completion with no content and
+    // `finish_reason: "stop"`: an empty answer that looked complete.
+    let upstream =
+        MockUpstream::start(vec![MockResponse::Json(NON_STREAM_ANSWER.to_string())]).await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let resp = app
+        .oneshot(chat_request(json!({
+            "model": "gpt-5",
+            "messages": [{"role": "user", "content": "hi"}],
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+
+    let body = body_string(resp.into_body()).await;
+    assert_eq!(body, NON_STREAM_ANSWER, "a non-streaming chat request");
     assert_eq!(upstream.hit_count(), 1);
 }
 
