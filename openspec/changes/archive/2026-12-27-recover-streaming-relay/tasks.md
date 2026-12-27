@@ -17,8 +17,8 @@ A recovered baseline. The behavior already exists; the work is showing that each
 
 - [x] 3.1 Independent read of the evidence table by a reviewer who did not write it: every cited test read against its row, and every row checked against the spec's wording. Verify: findings and what each changed are in `design.md` Decision 5.
 - [x] 3.2 Address every finding from 3.1 that changes a requirement, a test or a row. Verify: one line per finding in `design.md` Decision 5.
-- [ ] 3.3 The pull request's review gate holds on its current head. Verify: `/review` and `/improve` both analyzed that head with nothing actionable left.
+- [x] 3.3 The pull request's review gate holds on its current head. Verify: `/review` and `/improve` both analyzed that head with nothing actionable left. Held on `45b5c50` (#43): `/review` found no major issue, `/improve` found no code suggestion.
 
 ## 4. Ratification
 
-- [ ] 4.1 Owner ratification recorded
+- [x] 4.1 Owner ratification recorded: [all nine requirements stand, Jack's words of 2026-12-27 recorded on the change's pull request](https://github.com/jmmaloney4/codex-proxy-rs/pull/43#issuecomment-8131905627).
