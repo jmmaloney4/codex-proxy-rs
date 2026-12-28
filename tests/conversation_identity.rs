@@ -161,6 +161,21 @@ fn every_system_message_is_part_of_the_head() {
         {"role": "user", "content": "hello"},
     ]});
     assert_ne!(key(&none(), &one), key(&none(), &two));
+
+    // Control: a message that is not a system message does not shape the head,
+    // so this pair must agree. Without it the test above holds whether or not
+    // the role filter is applied — every message would be in the head either
+    // way, and adding one changes the key.
+    let later_turn = json!({"model": "m", "messages": [
+        {"role": "system", "content": "first system"},
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "a later turn"},
+    ]});
+    assert_eq!(
+        key(&none(), &one),
+        key(&none(), &later_turn),
+        "a later non-system message is not part of the head"
+    );
 }
 
 #[test]

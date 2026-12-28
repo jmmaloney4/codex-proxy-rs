@@ -259,6 +259,15 @@ async fn a_pinned_account_in_cooldown_is_not_used() {
         "b",
         "and the conversation is re-pinned"
     );
+    // Without this the answer alone cannot tell "the cooling pin was not
+    // followed" from "it was followed, the account rate-limited, and the
+    // request was carried over": both end at `b`. What distinguishes them is
+    // whether the cooling account was asked at all.
+    assert_eq!(
+        pod_a.hit_count(),
+        1,
+        "the cooling account is not asked again, rather than asked and failed over from"
+    );
 }
 
 #[tokio::test]
@@ -471,17 +480,29 @@ async fn redis_two_routers_over_one_store_agree_on_a_conversations_account() {
     let store_b = Arc::new(connect(&server, 60).await);
 
     let router_one = router(router_state(&spec, Some(store_a), Some(ADMIN_KEY)));
+
+    // A throwaway conversation first, so this pool's counter has moved on. That
+    // matters: the second router below has a counter of its own, so without the
+    // shared pin it would round-robin to the account the first one did *not*
+    // use, and the answer alone could not tell a followed pin from a coincidence.
+    let (status, _) = go(router_one.clone(), turn("gpt-5.4", "wp2 throwaway")).await;
+    assert_eq!(status, StatusCode::OK);
+
     let (status, first) = go(router_one, turn("gpt-5.4", "wp2 two routers")).await;
-    assert_eq!((status, first.as_str()), (StatusCode::OK, FROM_A));
+    assert_eq!((status, first.as_str()), (StatusCode::OK, FROM_B));
 
     let router_two = router(router_state(&spec, Some(store_b), Some(ADMIN_KEY)));
     let (status, second) = go(router_two, turn("gpt-5.4", "wp2 two routers")).await;
     assert_eq!(
         (status, second.as_str()),
-        (StatusCode::OK, FROM_A),
+        (StatusCode::OK, FROM_B),
         "the second router follows the shared pin"
     );
-    assert_eq!((pod_a.hit_count(), pod_b.hit_count()), (2, 0));
+    assert_eq!(
+        (pod_a.hit_count(), pod_b.hit_count()),
+        (1, 2),
+        "the throwaway went to a, both turns of the conversation to b"
+    );
 }
 
 #[tokio::test]
