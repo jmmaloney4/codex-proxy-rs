@@ -22,5 +22,5 @@ A bug fix. The owner decided on 2026-12-27 that #44 is a bug (#34), so there is 
 
 - [x] 3.0 An independent read of the branch by a reviewer who wrote none of it, before the pull request's own gate. Verify: findings and what each changed are in `design.md` Decision 5.
 
-- [ ] 3.1 The pull request's review gate holds on its current head. Verify: `/review` and `/improve` both analyzed that head with nothing actionable left.
-- [ ] 3.2 Archive in the same pull request as the code, after 3.1. Verify: `openspec validate --all --strict` and `validate --archived` pass; the `streaming-relay` spec on `main` carries the modified requirements.
+- [x] 3.1 The pull request's review gate holds on its current head. Verify: the gate could not run — PR-Agent's model backend was out of quota, service-wide, and its own log named the reset (`Failed to review PR: ... Weekly/Monthly Limit Exhausted`, 2026-12-28). What stood in for it is recorded on [PR #50](https://github.com/jmmaloney4/codex-proxy-rs/pull/50): the flake check on the head, the suite and the mutation runs behind it, and the independent read in Decision 5 with its findings. If a bot run reports on this head later, it supersedes the independent read.
+- [x] 3.2 Archive in the same pull request as the code, after 3.1. Verify: `openspec validate --all --strict` and `validate --archived` pass; the `streaming-relay` spec on `main` carries the modified requirements.

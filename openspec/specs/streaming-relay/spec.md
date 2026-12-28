@@ -4,7 +4,7 @@
 
 A client that asks for a streaming answer keeps one response open while the answer is being produced. A backend carries the upstream's event stream to that client over the open response, and this capability is what the client can count on about how the stream is carried.
 
-It settles what counts as one event, keeps the connection from looking idle while the upstream has nothing to send, and says how each kind of stream ends. The two kinds end differently, on purpose. A rewritten stream always ends with the sentinel, so a client of chat completions is never left with a connection that closes without an ending; when the stream fails, an event says so first. A pass-through stream ends as the upstream ended it, because the Responses protocol has no sentinel of its own and an invented one would corrupt it.
+It settles what counts as one event, keeps the connection from looking idle while the upstream has nothing to send, and says how each kind of stream ends. The two kinds end differently, on purpose. A rewritten stream always ends with the sentinel, so a client of chat completions is never left with a connection that closes without an ending; when the stream fails, an event says so first — and a stream that ends before the answer is complete has failed, whether the upstream broke off, said nothing at all, or reported the answer itself as failed. A pass-through stream ends as the upstream ended it, because the Responses protocol has no sentinel of its own and an invented one would corrupt it.
 
 What the events mean is not decided here. Which upstream event becomes which chat-completion chunk belongs to chat completions, and what a Responses event contains belongs to the Responses API. This capability is about the carriage only, and only an event stream is carried. When the upstream answers with anything else, the answer belongs to upstream communication, which says the client gets it as it came. A router does not carry streams itself: it forwards what a backend already sent.
 
@@ -35,13 +35,21 @@ The proxy SHALL send the sentinel as the last event of every rewritten stream.
 - **WHEN** the upstream sends the sentinel followed by another event
 - **THEN** the client receives nothing after the sentinel
 
+#### Scenario: The upstream's sentinel comes before the answer is complete
+- **WHEN** the upstream sends the sentinel before a completing event
+- **THEN** the sentinel is the last event the client receives, and no stream error event precedes it
+
 #### Scenario: Upstream ends without the sentinel
-- **WHEN** the upstream closes the stream after sending events, without sending the sentinel
-- **THEN** the sentinel is the last event the client receives
+- **WHEN** the upstream closes the stream after a completing event, without sending the sentinel
+- **THEN** the sentinel is the last event the client receives, and no stream error event precedes it
 
 #### Scenario: Upstream sends no event
 - **WHEN** the upstream closes the stream without sending any event
-- **THEN** the sentinel is the only event the client receives
+- **THEN** the sentinel is the last event the client receives, and a stream error event precedes it
+
+#### Scenario: A passed-through chunk carries a finish reason
+- **WHEN** a rewritten stream's last event is a chat-completion chunk that carries a finish reason, and the upstream then closes the stream
+- **THEN** the sentinel is the last event the client receives, and no stream error event precedes it
 
 ### Requirement: A failed rewritten stream reports the failure
 When a rewritten stream cannot continue, the proxy SHALL send a stream error event and then the sentinel.
@@ -53,6 +61,10 @@ When a rewritten stream cannot continue, the proxy SHALL send a stream error eve
 #### Scenario: The upstream cannot be read
 - **WHEN** reading the upstream stream fails
 - **THEN** the client receives a stream error event, then the sentinel
+
+#### Scenario: The upstream stops before the answer is complete
+- **WHEN** the upstream closes the stream cleanly before a completing event and without sending the sentinel
+- **THEN** the client receives a stream error event, then the sentinel, and no other event after that
 
 ### Requirement: Nothing is added to a pass-through stream
 The proxy SHALL NOT send an event the upstream did not send in a pass-through stream, including the sentinel and the stream error event.
