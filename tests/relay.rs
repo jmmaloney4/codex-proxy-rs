@@ -177,6 +177,22 @@ async fn rewrite_passes_through_openai_chunks_unchanged() {
 }
 
 #[tokio::test]
+async fn rewrite_passes_through_a_chunk_with_an_unknown_type() {
+    // A chunk that carries a `type` the transformer does not know is swallowed
+    // by it, then relayed unchanged (Go parity). Its finish reason still
+    // completes the answer, so the upstream may close without a sentinel.
+    let chunk = r#"{"type":"response.something.else","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    result.expect("relay succeeds");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 2, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert_eq!(frames[1], "data: [DONE]");
+}
+
+#[tokio::test]
 async fn rewrite_reports_a_passed_through_stream_cut_before_its_finish_chunk() {
     // The same rule for chunks the relay passes through: without a finish
     // reason the answer is not complete.
