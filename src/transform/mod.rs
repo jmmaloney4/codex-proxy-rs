@@ -292,6 +292,12 @@ impl SSETransformer {
     /// unchanged carries a finish reason. Such a chunk completes the answer
     /// as `response.completed` does, so a stream made only of them is not
     /// cut short when the upstream closes after the finish chunk.
+    ///
+    /// The reason has to be a non-empty string. A chunk whose `finish_reason`
+    /// is null, empty or not a string says nothing about completion — the
+    /// `stream_options.include_usage` chunk has `"choices": []` and the one
+    /// that carries the reason before it is a different chunk. Treating either
+    /// as a finish reason would let a malformed stream end as complete.
     pub fn note_pass_through_chunk(&mut self, chunk: &Value) {
         let finished = chunk
             .get("choices")
@@ -300,7 +306,8 @@ impl SSETransformer {
                 choices.iter().any(|choice| {
                     choice
                         .get("finish_reason")
-                        .is_some_and(|reason| !reason.is_null())
+                        .and_then(Value::as_str)
+                        .is_some_and(|reason| !reason.is_empty())
                 })
             });
         if finished {

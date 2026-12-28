@@ -128,7 +128,13 @@ async fn rewrite_reports_an_empty_upstream() {
     );
     let frames = frames(&output);
     assert_eq!(frames.len(), 2, "output: {output}");
-    assert!(stream_error(&output).starts_with("stream error: "));
+    // The one place the message text is pinned. #48 proposes to say which of
+    // the ways an answer can stop short happened; whoever does it must update
+    // this assertion with the message.
+    assert_eq!(
+        stream_error(&output),
+        "stream error: upstream closed the stream before the answer was complete"
+    );
     assert_eq!(frames[1], "data: [DONE]");
 }
 
@@ -190,6 +196,40 @@ async fn rewrite_passes_through_a_chunk_with_an_unknown_type() {
     assert_eq!(frames.len(), 2, "output: {output}");
     assert_eq!(frames[0], format!("data: {chunk}"));
     assert_eq!(frames[1], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_passed_through_chunk_whose_finish_reason_is_empty() {
+    // A chunk that carries a finish reason which says nothing. Only a
+    // non-empty string completes the answer, so a malformed upstream cannot
+    // make a cut-short stream look complete with an empty reason.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[{"index":0,"delta":{},"finish_reason":""}]}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the upstream stopped early");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 3, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_passed_through_chunk_whose_choices_are_empty() {
+    // The `stream_options.include_usage` shape: a chunk with no choices. Its
+    // reason, when the stream has one, is on an earlier chunk; on its own it
+    // completes nothing.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the upstream stopped early");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 3, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[2], "data: [DONE]");
 }
 
 #[tokio::test]
@@ -593,9 +633,6 @@ fn stream_error(output: &str) -> String {
     errors[0].clone()
 }
 
-/// The `content` of each chat-completion chunk frame in `output`, in order.
-/// `None` for a chunk with no content (the role chunk a delta stream opens
-/// with). The sentinel is not a chunk and is left out.
 /// The text of each chat-completion chunk in `output` that carries content, in
 /// order. The role chunk and the finish chunk carry none and are left out.
 fn content_values(output: &str) -> Vec<String> {
