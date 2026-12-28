@@ -16,6 +16,11 @@
 //!   downstream for [`RelayConfig::keepalive_interval`] (default 15s),
 //!   implemented as an idle deadline on last-write per the ADR 002 amendment —
 //!   it fires even when the upstream is completely silent.
+//! - **A rewrite relay that ends before its answer is complete is an error, not
+//!   a success.** The upstream closing without a completing event and without its
+//!   own sentinel gets the error frame and the sentinel, and the caller receives
+//!   an [`RelayError::UpstreamRead`] with `UnexpectedEof` (garden #796's fix
+//!   covers a dropped stream after a complete answer, not this one; see #44).
 //! - **No token-size cap.** Lines are read with a growable buffer; Go's 10MB
 //!   `bufio.Scanner` limit does not exist here.
 //!
