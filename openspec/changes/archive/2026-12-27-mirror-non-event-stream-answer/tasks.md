@@ -19,5 +19,5 @@ A bug fix. The owner decided on 2026-12-27 that #45 is a bug (#34), so this chan
 
 ## 3. Review and archive
 
-- [ ] 3.1 The pull request's review gate holds on its current head. Verify: `/review` and `/improve` both analyzed that head with nothing actionable left.
-- [ ] 3.2 Archive in the same pull request as the code, after 3.1. Verify: `openspec/specs/upstream-communication/spec.md` has a Purpose and the requirement; the `streaming-relay` spec carries the modified scenario and one added sentence in its Purpose; `openspec validate --all --strict` and `validate --archived` pass.
+- [x] 3.1 The pull request's review gate holds on its current head. Verify: held on `304105e` (#47): `/review` found no major issue, `/improve` found no code suggestion; `nix flake check -L` passed on the same commit.
+- [x] 3.2 Archive in the same pull request as the code, after 3.1. Verify: `openspec/specs/upstream-communication/spec.md` has a Purpose and the requirement; the `streaming-relay` spec carries the modified scenario and one added sentence in its Purpose; `openspec validate --all --strict` and `validate --archived` pass.
