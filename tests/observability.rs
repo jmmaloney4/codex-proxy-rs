@@ -210,8 +210,11 @@ fn a_streamed_response_is_logged_when_its_head_is_sent_not_when_it_ends() {
         );
 
         // The stream stays open: the upstream has sent nothing and the client
-        // has read nothing.
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // has read nothing. The wait is long against the bound below so the
+        // bound is headroom rather than a race: what is asserted is that the
+        // line's time is the time to the response head, and a head served in
+        // microseconds must not read as a multi-second stream.
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let logged = logs.with_message("request");
         assert_eq!(
             logged.len(),
@@ -220,7 +223,7 @@ fn a_streamed_response_is_logged_when_its_head_is_sent_not_when_it_ends() {
         );
         let elapsed: u64 = logged[0]["duration_ms"].parse().unwrap();
         assert!(
-            elapsed < 400,
+            elapsed < 500,
             "duration is the time to the response head, not the stream's life: {:?}",
             logged[0]
         );
@@ -289,10 +292,14 @@ fn quota_on_an_upstream_answer_becomes_gauges_by_account_and_window() {
         let upstream = ops::start_upstream(vec![
             // chat completion, 200
             full("12.5", "73"),
-            // Responses request, 200 with a JSON body
+            // Responses request, 200 with a JSON body. The secondary window
+            // reports a new used percentage and window length but no reset
+            // time, so its reset gauge can only keep the first answer's value
+            // if a gauge really holds its last value.
             Reply::json(200, r#"{"object":"response","status":"completed"}"#)
                 .with_quota("primary", "20", 300, 1_704_069_000)
-                .with_quota("secondary", "80", 10_080, 1_704_669_000),
+                .with_header("x-codex-secondary-used-percent", "80")
+                .with_header("x-codex-secondary-window-minutes", "10080"),
             // Responses request the upstream refuses, 429
             Reply::json(429, r#"{"error":"rate limited"}"#).with_quota(
                 "primary",
@@ -524,6 +531,51 @@ fn a_malformed_quota_value_is_left_out_and_the_request_still_succeeds() {
                 r#"codex_subscription_used_percent{account="acct-a",window="primary"} 100"#
             ),
             "an over-range percentage is published at the top of its range: {text}"
+        );
+    });
+}
+
+#[test]
+fn a_window_that_reports_no_used_percentage_records_nothing() {
+    let (_, _) = ops::with_logs(|_| async {
+        // One window reports a length and a reset time but no used percentage,
+        // and the other reports a used percentage. If the first were recorded
+        // at all, its series would appear beside the second's.
+        let reply = Reply::sse(codex_sse_fixture())
+            .with_header("x-codex-secondary-window-minutes", "10080")
+            .with_header("x-codex-secondary-reset-at", "1704669000")
+            .with_header("x-codex-primary-used-percent", "12.5");
+        let upstream = ops::start_upstream(vec![reply]).await;
+        let mut state = test_state(&upstream.url, Arc::new(StaticCredentials::new("t", "a")));
+        state.account = Arc::from("acct-a");
+        let app = router(state);
+
+        // Control: the upstream was asked and its answer was relayed, so a
+        // missing series below is about the window, not about the request.
+        let response = app.clone().oneshot(chat_request(false)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(
+            body["choices"].is_array(),
+            "a completion reached the client: {body}"
+        );
+
+        let text = metrics(&app).await;
+        // The window that did report a used percentage is recorded...
+        assert_eq!(samples(&text).len(), 1, "{text}");
+        assert!(
+            text.contains(
+                r#"codex_subscription_used_percent{account="acct-a",window="primary"} 12.5"#
+            ),
+            "{text}"
+        );
+        // ...and the window with no used percentage records no gauge of any
+        // kind: not a used percentage, not a window length, not a reset time.
+        assert!(
+            !text.contains(r#"window="secondary""#),
+            "a window with no used percentage must record nothing: {text}"
         );
     });
 }

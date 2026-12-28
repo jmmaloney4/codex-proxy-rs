@@ -43,15 +43,38 @@ fn plain(line: &str) -> String {
 
 /// Starts the binary, expects it to exit on its own within 10 s, and returns
 /// its exit code with its stderr.
+///
+/// The port is probed on every tick *while the process is still alive*, so the
+/// assertion is that it never listened — not merely that nothing was listening
+/// by the time it had already gone. Checking only after the exit could not tell
+/// "exited before binding" from "bound, then crashed".
 async fn startup_refusal(env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
     let mut proxy = Proxy::start(env, args, None);
-    let Some(code) = proxy.exit_code_within(Duration::from_secs(10)).await else {
-        panic!(
-            "a misconfigured proxy kept running; stderr:\n{}",
-            proxy.stderr()
-        );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut listened = false;
+    let code = loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", proxy.port))
+            .await
+            .is_ok()
+        {
+            listened = true;
+            break 0;
+        }
+        if let Some(code) = proxy.exit_code_within(Duration::from_millis(50)).await {
+            break code;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "a misconfigured proxy kept running; stderr:\n{}",
+                proxy.stderr()
+            );
+        }
     };
-    // Nothing was left listening on the port it was given.
+    assert!(
+        !listened,
+        "a process that refused to start began listening on its port"
+    );
+    // And nothing is left listening once it is gone.
     let refused = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port))
         .await
         .is_err();
@@ -155,14 +178,18 @@ async fn a_signalled_process_finishes_the_request_in_flight_before_it_exits() {
         .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait long enough that the partial request has certainly been read and
+    // parked before the signal: the assertion below is that the process waits
+    // for it, and a signal arriving before hyper has read the head would test
+    // something else. This is headroom, not a measurement.
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     proxy.signal("TERM");
 
     // Control: a second later the process is still running, because the
     // request has not finished. Left alone, it exits at once (the SIGTERM test
     // above waits for nothing).
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         proxy.alive(),
         "the process must wait for the request in flight"
@@ -603,10 +630,20 @@ async fn a_router_without_a_usable_affinity_store_starts_and_routes_statelessly(
 }
 
 /// An observation for the register, cited by no scenario. The router is given
-/// the address of an affinity store nothing listens on: it does not start.
-/// Kept beside the test above so the register rests on a test.
+/// the address of an affinity store nothing listens on, and does not begin
+/// serving while the store's retry schedule runs out.
+///
+/// What this test can show is the start of that blind period: it asserts the
+/// process is alive and not listening five seconds in. The end of it is
+/// measured, not asserted, because asserting it would hold the suite for
+/// eight minutes: run by hand against a closed port on 2026-12-28, the process
+/// logged `router mode: affinity store unavailable; routing statelessly` and
+/// began listening **473.5 s** after it started. The retry schedule is the
+/// redis crate's own — `ConnectionManager::new` retries six times with a 100x
+/// factor and a 60 s cap, so the sleeps alone account for the wait. The
+/// stateless fallback ADR 007 describes *is* reached; it is reached late.
 #[tokio::test]
-async fn a_router_with_an_unreachable_affinity_store_never_starts_serving() {
+async fn a_router_with_an_unreachable_affinity_store_does_not_serve_for_minutes() {
     let backend = ops::start_upstream(vec![]).await;
     let accounts = format!("acct={}", backend.url);
     let closed = ops::free_port().to_string();
@@ -621,8 +658,8 @@ async fn a_router_with_an_unreachable_affinity_store_never_starts_serving() {
 
     // Five seconds on, it has neither exited nor begun to listen. (The same
     // router with no store, or an unparseable one, is serving in well under a
-    // second.) A longer run of the binary by hand showed 76 s and still
-    // nothing.
+    // second.) The blind period measured 473.5 s; five seconds is well inside
+    // it, so this asserts the start of the wait, not its length.
     assert_eq!(
         proxy.exit_code_within(Duration::from_secs(5)).await,
         None,
@@ -635,8 +672,8 @@ async fn a_router_with_an_unreachable_affinity_store_never_starts_serving() {
             .is_err(),
         "the router is listening"
     );
-    // The stateless fallback was never logged: the code that logs it has not
-    // been reached.
+    // The stateless fallback has not been logged yet: the code that logs it is
+    // still behind the retry schedule.
     assert!(
         !proxy.stderr().contains("affinity store"),
         "{}",

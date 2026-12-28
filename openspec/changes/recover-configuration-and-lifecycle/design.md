@@ -4,7 +4,7 @@
 
 This change writes down a capability the code already has. A requirement is in the spec only if production code enforces it and a test fails when that code stops doing so. What the code does where no document decides stays out of the spec and sits in the register below with a recommendation. No production code changes.
 
-The tests were written first and committed before this document (`5d59c75`). Each was then run against a broken copy of the file it cites. Two of the behaviors they found were not known before: a router whose affinity store cannot be reached never starts serving, and the README is wrong about the log format.
+The tests were written first and committed before this document (`69d106b`). Each was then run against a broken copy of the file it cites. Two of the behaviors they found were not known before: a router whose affinity store cannot be reached does not begin serving for nearly eight minutes while the redis client retries, and the README is wrong about the log format.
 
 ## Context
 
@@ -45,7 +45,7 @@ The parser reads the process environment, and there is no way to hand it a diffe
 
 ### 4. The operator configuration surface
 
-Every setting the binary reads for itself, at `5d59c75`. "Refused" is what happens at startup when the value is not acceptable: exit status 2 with a message from the settings parser, or exit status 1 with a message from the mode's setup.
+Every setting the binary reads for itself, at `69d106b`. "Refused" is what happens at startup when the value is not acceptable: exit status 2 with a message from the settings parser, or exit status 1 with a message from the mode's setup.
 
 | Setting | Flag | Variable | Default | Accepted values | Refused | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -68,11 +68,11 @@ A flag beats its variable; a variable beats the default. Read at startup but not
 
 Exit statuses: 0 on a normal stop or a signal; 1 when the mode cannot be set up; 2 when the settings parser refuses a value.
 
-The table was checked line by line against `src/config.rs` and `src/main.rs` at `5d59c75`. `tests/config_surface.rs` pins every flag name, every variable name and every default in it; `tests/lifecycle.rs` pins each refusal and each resolution rule.
+The table was checked line by line against `src/config.rs` and `src/main.rs` at `69d106b`. `tests/config_surface.rs` pins every flag name, every variable name and every default in it; `tests/lifecycle.rs` pins each refusal and each resolution rule.
 
 ### 5. A mutation check for every cited test
 
-Each mutation below breaks one production file so the behavior is gone; the test named was then run alone. All reverted; `git diff 95a9b72 -- src` is empty.
+Each mutation below breaks one production file so the behavior is gone; the test named was then run alone. All reverted; `git diff 5191d76 -- src` is empty.
 
 | Test | Copy of the code it fails on |
 | --- | --- |
@@ -96,11 +96,22 @@ Not mutation-checked: "a flag beats its variable" and "a `RUST_LOG` that names a
 
 ### 6. An independent review before ratification
 
-Pending. See the section of the same name below; it is written once the review has happened, and until then no reader should take this table as reviewed.
+A reviewer who wrote none of this read every cited test against its row and every row against the spec's wording. It confirmed the `src/` invariant, both test counts, the requirement and scenario counts, that every cited test name exists, and that the mutation arithmetic was right. Its first finding overturned the claim this change had been built around; the rest are corrections of overstatement.
+
+| # | Finding | What changed |
+| --- | --- | --- |
+| 2 | D1 said a router with an unreachable affinity store "never starts serving", on a 5 s test and a 76 s hand run. The reviewer worked out from the pinned crate versions that `ConnectionManager::new` retries six times with a 100x factor and a 60 s cap, so the schedule is bounded at roughly 450 s and the ADR 007 fallback *is* reached. Both observations were far too short to support "never". | Re-measured rather than argued: the binary run against a closed port logged the stateless fallback and began listening **473.5 s** after it started. The reviewer's arithmetic was right and this change's claim was wrong. D1, the ADR 007 reconciliation row, the Overview, the proposal and the test are all corrected to "does not begin serving for nearly eight minutes, then degrades to stateless routing". The test is renamed `a_router_with_an_unreachable_affinity_store_does_not_serve_for_minutes` and its comment now says it pins the start of the blind period, not its length, and why the length is measured rather than asserted. The recommendation stands and is sharper: bound the connect attempt. |
+| 4 | The filesystem credential store's requirement did not name the mode, though `src/main.rs` builds `EnvCredentials` in router mode and never reads the credential store. | The requirement now reads "In backend mode", matching Decision 4's own table. |
+| 9 | Two real-timer assertions are upper bounds: `elapsed < 400` after a 400 ms sleep, and a 300 ms pre-signal wait after which the process must still be alive. Risks described every wait as having "a deadline well above the measured time", which a deadline is not. | The pre-signal wait is now 2 s and the post-signal control 2 s, with a comment saying the wait is headroom so the assertion is that the request was parked, not that it was parked quickly. Risks is corrected to distinguish the two kinds. |
+| 11 | "It exits before it listens" was asserted after the process had already exited, so the check could not distinguish "exited before binding" from "bound, then crashed". | `startup_refusal` now probes the port on every tick while the process is alive and fails if it ever listens, then checks again after exit. The ordering the spec claims is now the ordering the test observes. |
+| 12 | A3 attributed "on stderr" to ADR 004 §7, which says only that `ENV` selects tracing output; the stderr claim appears in ADR 005, which back-attributes it. | A3 now cites ADR 004 §7 for the format and ADR 005 for the sink, and says ADR 004 does not mention the sink. |
+| 13 | A8 cited the streaming-relay capability for refusing a zero keepalive, but that spec requires keepalives and says nothing about refusing zero; its own design calls the refusal "itself an unrecorded requirement". | A8 now cites the doc comment on `src/config.rs` `keepalive_secs`, and says no ADR or capability spec records it. |
+
+The remaining findings were the observability change's and are recorded in its Decision 6.
 
 ## Evidence
 
-Named commit: `5d59c75` (on top of `95a9b72`). `cargo test --locked -- --test-threads=2` there: 359 passed, 0 failed. Before this change, at `95a9b72`: 331. `tests/config_surface.rs` 1 test, `tests/lifecycle.rs` 11. Every test named below was added by this change unless marked existing.
+Named commit: `69d106b`, the tests commit on top of `5191d76` (the rebased `main`). Re-run at the head of this branch after the review fixes, in a cargo cache no other session writes to (`~/.cache/zeus-cargo-target/codex-proxy-rs-openspec-wp3`): `cargo test --locked -- --test-threads=2` gives 362 passed, 0 failed. Before this change, at `5191d76`: 333. `tests/config_surface.rs` 1 test, `tests/lifecycle.rs` 11. Every test named below was added by this change unless marked existing.
 
 | Requirement and scenario | Code that enforces it | Test that pins it | Result |
 | --- | --- | --- | --- |
@@ -132,13 +143,13 @@ Named commit: `5d59c75` (on top of `95a9b72`). `cargo test --locked -- --test-th
 | **The filesystem credential store's path is resolved and logged** — XDG_CONFIG_HOME is an absolute path | `src/main.rs` `default_creds_path`, `main` (the path is logged) | `tests/lifecycle.rs` `the_filesystem_store_logs_the_path_it_resolves_and_starts_without_a_file` | pass |
 | **The filesystem credential store's path is resolved and logged** — XDG_CONFIG_HOME is unset or relative | same | same | pass |
 
-Twenty-seven rows, one per scenario. One further test in `tests/lifecycle.rs` holds behavior no scenario cites, so the register rests on one: `a_router_with_an_unreachable_affinity_store_never_starts_serving` (D1).
+Twenty-seven rows, one per scenario. One further test in `tests/lifecycle.rs` holds behavior no scenario cites, so the register rests on one: `a_router_with_an_unreachable_affinity_store_does_not_serve_for_minutes` (D1).
 
 The lifecycle tests bind loopback ports and run against real timers. The in-flight test's request is a request head one line short of its end, sent to the binary over a loopback socket; no test holds a stream open across a signal.
 
 ## Reconciliation
 
-What the README and the ADRs say against what the code does, read at `5d59c75`. None is edited here.
+What the README and the ADRs say against what the code does, read at `69d106b`. None is edited here.
 
 | Where | It says | The code | Disposition |
 | --- | --- | --- | --- |
@@ -149,7 +160,7 @@ What the README and the ADRs say against what the code does, read at `5d59c75`. 
 | ADR 004 §7 | `ENV` selects tracing output: dev is pretty, else JSON | Same | Matched. The README, not the ADR, is the one that is wrong |
 | ADR 004, divergence 5 | Graceful shutdown on SIGTERM and SIGINT | Same, with no deadline | Matched; the missing deadline is D2 |
 | ADR 004, divergence 7 | Startup credential logging redacted to presence booleans | Same | Matched |
-| ADR 007, Decision | A store outage, or no store address, degrades to stateless routing | True for no address and for an address that is not a URL. False for an address that accepts no connection: the router never starts | Not a documentation defect. Open decision D1 |
+| ADR 007, Decision | A store outage, or no store address, degrades to stateless routing | True for no address and for an address that is not a URL, both at once. For an address that accepts no connection it is true but late: the fallback is reached after 473.5 s of the redis client's own retries (D1) | Not a documentation defect. Open decision D1 |
 | ADR 008, Key invariants | The account alias is `unknown` when unset | Same (`src/main.rs`) | Matched; untested here, see Known limits |
 | #34 inventory, `src/main.rs` | Listen on all interfaces; no bounded drain guarantee established | Same on both | Matched; the first is untested beyond loopback, the second is D2 |
 
@@ -163,12 +174,12 @@ Not open. Recorded because a reader of the spec will look for them and find noth
 | --- | --- | --- |
 | A1 | Why do SIGTERM and SIGINT wait for requests in flight? | ADR 004, divergence 5: clean Kubernetes rollouts. |
 | A2 | Why does the startup log say only whether a token and an account id are set? | ADR 004, divergence 7. |
-| A3 | Why is the log text or JSON by `ENV`, and on stderr? | ADR 004 §7. |
+| A3 | Why is the log text or JSON by `ENV`? Why does it go to stderr? | The format: ADR 004 §7. The sink: ADR 005, which states logs stay on stderr and attributes that to ADR 004; ADR 004 §7 itself says only that `ENV` selects tracing output. |
 | A4 | Why do five settings keep their old names (`PORT`, `ADMIN_API_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_USER_ID`, `ENV`)? | ADR 004 §7: drop-in parity with the Go deployment. |
 | A5 | Why does `ENV` also appear on traces as `deployment.environment`? | ADR 005 §4. |
 | A6 | Why does a router run without an affinity store? | ADR 007. |
 | A7 | Why does an unset account alias read `unknown`? | ADR 008. |
-| A8 | Why is the keepalive interval refused at zero? | The streaming-relay capability: the keepalive is also how a silent stream notices its client left. |
+| A8 | Why is the keepalive interval refused at zero? | The doc comment on `src/config.rs` `keepalive_secs`: the periodic ping is also how the relay notices a client leaving while the upstream is stalled, and the zero-disables semantic exists only at the relay-library level for paused-clock tests. No ADR and no capability spec records it — the streaming-relay spec requires keepalives but says nothing about refusing zero, and names it "itself an unrecorded requirement". |
 
 ### Open
 
@@ -176,7 +187,7 @@ Each is a place where the code does something no document decides, or does not d
 
 | # | Question | What the code does today | Recommendation |
 | --- | --- | --- | --- |
-| D1 | Should a router start when its affinity store cannot be reached? | No. Given an address nothing listens on, the connection attempt does not return, so the fallback that ADR 007 describes is never reached: the process neither exits nor listens, and logs nothing after the account pool line. Observed for 5 s by `a_router_with_an_unreachable_affinity_store_never_starts_serving`, and for 76 s by running the binary by hand. In a cluster the pod would fail its liveness probe and be restarted into the same state. | Treat as a defect. In a separate change, bound the connection attempt and take the stateless fallback when it times out. File an issue; this is the most operator-affecting item in either register. |
+| D1 | Should a router start serving while its affinity store cannot be reached? | It does start, but not for a long time. Given an address nothing listens on, the redis client retries on its own schedule before the fallback is reached: measured by running the binary by hand against a closed port on 2026-12-28, the process logged `router mode: affinity store unavailable; routing statelessly` and began listening **473.5 s** after it started, having logged nothing after the account pool line. The schedule is the redis crate's (`ConnectionManager::new`, six retries, 100x factor, 60 s cap); `RedisAffinityStore::connect` sets no timeout of its own. `a_router_with_an_unreachable_affinity_store_does_not_serve_for_minutes` pins the start of the blind period; its length is measured, not asserted, because asserting it would hold the suite for eight minutes. In a cluster the pod would fail its liveness probe for the whole of that period and be restarted into the same state. | Treat as a defect. In a separate change, bound the connection attempt — a connect timeout of a few seconds — and take the stateless fallback when it expires. File an issue; this is the most operator-affecting item in either register. |
 | D2 | Should graceful shutdown have a deadline? | No. The process waits for every request in flight, however long. A stream that runs for minutes holds the pod for minutes after SIGTERM, until the platform kills it. | Decide a bound and make it a setting with a default, so a rollout is not held by one stream. Until then an operator should keep the platform's termination grace period short. |
 | D3 | Should anything report whether the proxy can serve? | Only `/health`, which says the process is running. A backend with no credential and a router whose backends all fail both answer ok. | Keep `/health` as liveness. If an operator needs readiness, add a separate endpoint that reports credentials loaded and backends reachable; do not change `/health`. |
 
@@ -196,7 +207,7 @@ Operator-visible, read from the code, not tested, and not requirements.
 ## Risks / Trade-offs
 
 - [A requirement reads as a promise the owner does not want to keep] → Nothing is archived until the owner ratifies. The `baseline-ratified` action in `openspec/config.yaml` blocks archive without a record, and the last task in `tasks.md` links it.
-- [The lifecycle tests are sensitive to timing] → Each waits on an observable (a 200 from `/health`, an exit) with a deadline well above the measured time, and the one that asserts something does not happen yet pairs it with a control phase showing it would otherwise.
+- [The lifecycle tests are sensitive to timing] → Each waits on an observable (a 200 from `/health`, an exit) with a deadline well above the measured time, and the one that asserts something does not happen yet pairs it with a control phase showing it would otherwise. A deadline bounds how long a test waits for something to happen; two assertions are upper bounds instead, which fail on a slow machine rather than waiting. Both now carry several times the headroom they did — a 2 s wait before a signal that must not end the process, and a 500 ms bound against a 2 s stream — and are described as headroom in the tests, not as measurements.
 - [A test is cited for more than it shows] → The mutation checks in Decision 5, with their recorded limits, and the independent review in Decision 6.
 - [The evidence table goes stale] → It names a commit and is a record of one measurement. The tests are the durable part.
 

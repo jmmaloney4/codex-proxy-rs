@@ -14,7 +14,7 @@ The operator also learns what the trace side does not deliver. With the OpenTele
 
 ## What Changes
 
-- Adds the `observability` capability: ten requirements on the request log line, `/metrics`, quota gauges and their values, the trace export gate, the request span and the trace it joins.
+- Adds the `observability` capability: twelve requirements on the request log line, `/metrics`, quota gauges and their values, the trace export gate, the request span and the trace it joins.
 - Adds characterization tests in new files: `tests/observability.rs` (log lines captured in-process, `/metrics` through the router), `tests/trace_context.rs` (spans through an in-memory exporter behind the real middleware) and `tests/trace_export.rs` (the real binary's export gate). Two tests record behavior no scenario cites, so the register rests on a test.
 - Adds this capability's glossary terms. It adds no shared term.
 - Changes no production code and no behavior.

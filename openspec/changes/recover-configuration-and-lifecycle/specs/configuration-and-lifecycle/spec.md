@@ -146,7 +146,7 @@ The proxy SHALL say at startup, for a backend, only whether a token and an accou
 - **THEN** the log reports both as absent
 
 ### Requirement: The filesystem credential store's path is resolved and logged
-When the filesystem credential store is selected with no credential path, the proxy SHALL use `$XDG_CONFIG_HOME/codex-proxy/auth.json` and SHALL log the path it uses.
+In backend mode, when the filesystem credential store is selected with no credential path, the proxy SHALL use `$XDG_CONFIG_HOME/codex-proxy/auth.json` and SHALL log the path it uses.
 
 #### Scenario: XDG_CONFIG_HOME is an absolute path
 - **WHEN** the store is selected with no credential path and `XDG_CONFIG_HOME` is an absolute path

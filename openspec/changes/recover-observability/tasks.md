@@ -4,7 +4,7 @@ A recovered baseline. The behavior already exists; the work is showing that each
 
 ## 1. Pin the behavior
 
-- [x] 1.1 Add a test for every scenario that no existing test established (`tests/observability.rs`: eight tests; `tests/trace_context.rs`: four; `tests/trace_export.rs`: four, plus `nothing_reaches_a_configured_collector`, which records an observation no scenario cites; `tests/support/operational.rs`: the shared helpers). Verify: `cargo test --locked` passes at `5d59c75` with 359 tests, 331 before.
+- [x] 1.1 Add a test for every scenario that no existing test established (`tests/observability.rs`: nine tests; `tests/trace_context.rs`: four; `tests/trace_export.rs`: four, plus `nothing_reaches_a_configured_collector`, which records an observation no scenario cites; `tests/support/operational.rs`: the shared helpers). Verify: `cargo test --locked` passes with 362 tests, 333 before, measured in `~/.cache/zeus-cargo-target/codex-proxy-rs-openspec-wp3` at the head of this branch on the rebased `5191d76`.
 - [x] 1.2 Show the new tests, and the existing unit tests this change cites, can fail. Verify: each cited one fails on a copy of its file with the behavior it names removed, or has its limit recorded; 35 copies in `design.md` Decision 5.
 - [x] 1.3 Show that a span's delivery cannot be promised today. Verify: `tests/trace_export.rs` `nothing_reaches_a_configured_collector` asserts an empty collector, the exporter thread's panic, and the two shutdown warnings.
 
@@ -18,8 +18,8 @@ A recovered baseline. The behavior already exists; the work is showing that each
 
 ## 3. Review
 
-- [ ] 3.1 Independent read of the evidence table by a reviewer who did not write it: every cited test read against its row, and every row checked against the spec's wording. Verify: findings and what each changed are in `design.md` Decision 6.
-- [ ] 3.2 Address every finding from 3.1 that changes a requirement, a test or a row. Verify: one line per finding in `design.md` Decision 6.
+- [x] 3.1 Independent read of the evidence table by a reviewer who did not write it: every cited test read against its row, and every row checked against the spec's wording. Verify: findings and what each changed are in `design.md` Decision 6.
+- [x] 3.2 Address every finding from 3.1 that changes a requirement, a test or a row. Verify: one line per finding in `design.md` Decision 6.
 - [ ] 3.3 The pull request's review gate holds on its current head. Verify: `/review` and `/improve` both analyzed that head with nothing actionable left.
 - [ ] 3.4 When #31 is fixed, remove or rewrite the two tests that record today's failure, and make delivery a requirement. Verify: linked to #31; noted in `design.md` Risks.
 

@@ -9,9 +9,11 @@
 //! The other tests pin the gate: with no endpoint configured, no exporter is
 //! built. An exporter shows itself today in one way: at shutdown the process
 //! tries to flush it and logs the outcome. With none, no such line is
-//! written. That is what the gate tests read. When #31 is fixed a working
-//! exporter also delivers to the loopback collector, so the tests for the
-//! "on" side accept either sign and will not need to change.
+//! written. That is what the gate tests read. `a_traces_endpoint_alone_builds_an_exporter`
+//! accepts either sign — a delivery or a logged flush attempt — so it survives
+//! a fix to #31 unchanged. The other two on the "on" side assert today's
+//! failure and are expected to fail when it is fixed; see the change's design,
+//! Risks.
 
 mod support;
 

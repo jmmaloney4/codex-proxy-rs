@@ -10,7 +10,7 @@ This is a recovered baseline: every requirement below describes behavior that ex
 
 An operator who deploys the proxy gives it a handful of settings, expects it either to come up or to say why it did not, watches a health endpoint, reads its log, and relies on it leaving cleanly when a pod is replaced. Today all of that works and none of it was written down as a promise. After this change the operator can read what the defaults are, that a flag beats a variable, which mistakes stop the process and which are only warnings, that `/health` says the process is alive and nothing more, that SIGTERM and SIGINT let a request in flight finish, and what decides whether the log is text or JSON.
 
-The operator also learns three things the code does that no document decided. A router whose affinity store cannot be reached never starts serving at all, which is not the fallback ADR 007 describes. Shutdown has no deadline: one long stream holds the process open. And the README is wrong about the log: any environment name other than `dev` and `development` produces JSON.
+The operator also learns three things the code does that no document decided. A router whose affinity store cannot be reached does not begin serving for nearly eight minutes, while the redis client retries on its own schedule, which is not what ADR 007's fallback reads like. Shutdown has no deadline: one long stream holds the process open. And the README is wrong about the log: any environment name other than `dev` and `development` produces JSON.
 
 ## What Changes
 
