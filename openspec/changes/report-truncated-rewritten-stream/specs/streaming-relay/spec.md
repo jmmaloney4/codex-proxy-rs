@@ -7,6 +7,10 @@ The proxy SHALL send the sentinel as the last event of every rewritten stream.
 - **WHEN** the upstream sends the sentinel followed by another event
 - **THEN** the client receives nothing after the sentinel
 
+#### Scenario: The upstream's sentinel comes before the answer is complete
+- **WHEN** the upstream sends the sentinel before a completing event
+- **THEN** the sentinel is the last event the client receives, and no stream error event precedes it
+
 #### Scenario: Upstream ends without the sentinel
 - **WHEN** the upstream closes the stream after a completing event, without sending the sentinel
 - **THEN** the sentinel is the last event the client receives, and no stream error event precedes it

@@ -22,7 +22,7 @@ An answer the backend reports as failed (`response.failed`) reaches the client t
 - `src/relay.rs` reports a stream that ended before that, with the stream error event and the sentinel it already writes for a failed read, and returns the failure to the caller instead of success.
 - Modifies two `streaming-relay` requirements: how a rewritten stream ends when the upstream closes without a sentinel, and which endings a failed rewritten stream reports.
 - Adds one glossary term, completing event.
-- Tests: seven new on the relay, one on the whole HTTP response, and seven existing tests re-pointed so they stop asserting the defect or so an orthogonal rule stays their subject. Four of the new ones state the clean endings.
+- Tests: ten new (nine on the relay, one on the whole HTTP response), one renamed, and six existing tests re-pointed so that they stop asserting the defect or so an orthogonal rule stays their subject. Three of the new ones state the clean endings.
 - Changes nothing in a pass-through stream. The Responses API's streams are untouched, and ADR 003 §7 still stands: nothing is injected into them.
 
 ## Capabilities
