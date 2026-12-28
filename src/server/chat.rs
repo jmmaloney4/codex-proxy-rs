@@ -9,7 +9,10 @@ use serde_json::Value;
 
 use super::AppState;
 use super::error::ApiError;
-use super::stream::{RelayMode, mirror_error_response, relay_response, response_reader};
+use super::stream::{
+    RelayMode, is_event_stream, mirror_error_response, mirror_success_response, relay_response,
+    response_reader,
+};
 use crate::buffered::buffer_chat_completion;
 use crate::conversation::resolve_conversation_key;
 use crate::request::build_codex_request_body;
@@ -85,10 +88,23 @@ pub async fn chat_completions(
         .metrics
         .observe_headers(&state.account, resp.headers());
 
+    if resp.status() != reqwest::StatusCode::OK {
+        return Ok(mirror_error_response(resp).await);
+    }
+
+    // Only an event stream goes through the chat paths. The proxy always asks
+    // the upstream to stream, so a 200 that is not one means the upstream
+    // answered with the final object instead: send it on as it came, for a
+    // streaming client and a non-streaming client alike. Without this gate a
+    // streamed request got the sentinel alone and a buffered one an empty
+    // completion that looked complete (#45). ADR 004 already keeps the Go bug
+    // that emptied such a body out of this port; the Responses handler has the
+    // same gate.
+    if !is_event_stream(&resp) {
+        return Ok(mirror_success_response(resp).await);
+    }
+
     if stream {
-        if resp.status() != reqwest::StatusCode::OK {
-            return Ok(mirror_error_response(resp).await);
-        }
         return Ok(relay_response(
             resp,
             RelayMode::Rewrite {
@@ -96,10 +112,6 @@ pub async fn chat_completions(
             },
             state.relay.clone(),
         ));
-    }
-
-    if resp.status() != reqwest::StatusCode::OK {
-        return Ok(mirror_error_response(resp).await);
     }
 
     let completion = buffer_chat_completion(response_reader(resp), &normalized_model)

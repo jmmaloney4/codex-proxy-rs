@@ -815,21 +815,22 @@ async fn client_disconnect_cancels_upstream_in_pass_through() {
         .expect("upstream channel did not close after client disconnect");
 }
 
-// ---- behavior recorded as a suspected defect, not a requirement ---------------
+// ---- an answer that is not an event stream is sent on as it came ------------
 //
-// The test here shows what the code does today so that the decision register
-// of openspec/changes/recover-streaming-relay (design.md) rests on an
-// observation. It is cited by no scenario. When the behavior is changed, the
-// test changes with it.
+// OpenSpec change `mirror-non-event-stream-answer` (#45). The proxy asks the
+// upstream for a stream whatever the client asked for. When the upstream
+// answers 200 with something else, the client gets that answer as it came.
+// ADR 004 already keeps the Go bug that emptied such a body out of this port.
+
+/// The non-stream answer the tests below send, and expect back unchanged.
+const NON_STREAM_ANSWER: &str = r#"{"id":"resp_1","output":[]}"#;
 
 #[tokio::test]
-async fn chat_streaming_gets_only_the_sentinel_when_upstream_answers_json() {
-    // A streamed chat request whose upstream answers 200 with a JSON body.
-    // The body is not an event stream, so the relay finds no event in it.
-    let upstream = MockUpstream::start(vec![MockResponse::Json(
-        r#"{"id":"resp_1","output":[]}"#.to_string(),
-    )])
-    .await;
+async fn chat_streaming_mirrors_an_answer_that_is_not_an_event_stream() {
+    // Before the fix this request got stream headers and `data: [DONE]` alone;
+    // the upstream's answer was lost.
+    let upstream =
+        MockUpstream::start(vec![MockResponse::Json(NON_STREAM_ANSWER.to_string())]).await;
     let app = router(test_state(
         &upstream.url,
         Arc::new(StaticCredentials::new("tok", "acct")),
@@ -843,12 +844,71 @@ async fn chat_streaming_gets_only_the_sentinel_when_upstream_answers_json() {
         })))
         .await
         .unwrap();
-
-    assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers().get(header::CONTENT_TYPE).unwrap(),
-        "text/event-stream; charset=utf-8"
+        "application/json"
     );
+
     let body = body_string(resp.into_body()).await;
-    assert_eq!(body, "data: [DONE]\n\n");
+    assert_eq!(body, NON_STREAM_ANSWER);
+    assert!(!body.contains("[DONE]"), "body: {body}");
+    assert_eq!(upstream.hit_count(), 1);
+}
+
+#[tokio::test]
+async fn chat_non_streaming_mirrors_an_answer_that_is_not_an_event_stream() {
+    // Before the fix this request got a completion with no content and
+    // `finish_reason: "stop"`: an empty answer that looked complete.
+    let upstream =
+        MockUpstream::start(vec![MockResponse::Json(NON_STREAM_ANSWER.to_string())]).await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let resp = app
+        .oneshot(chat_request(json!({
+            "model": "gpt-5",
+            "messages": [{"role": "user", "content": "hi"}],
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+
+    let body = body_string(resp.into_body()).await;
+    assert_eq!(body, NON_STREAM_ANSWER, "a non-streaming chat request");
+    assert_eq!(upstream.hit_count(), 1);
+}
+
+#[tokio::test]
+async fn responses_streaming_mirrors_an_answer_that_is_not_an_event_stream() {
+    let upstream =
+        MockUpstream::start(vec![MockResponse::Json(NON_STREAM_ANSWER.to_string())]).await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let resp = app
+        .oneshot(authed(
+            Request::post("/v1/responses")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"model": "gpt-5.1-codex", "input": [], "stream": true}).to_string(),
+                ))
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+
+    let body = body_string(resp.into_body()).await;
+    assert_eq!(body, NON_STREAM_ANSWER);
+    assert!(!body.contains("[DONE]"), "body: {body}");
 }

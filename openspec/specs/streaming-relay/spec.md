@@ -6,7 +6,7 @@ A client that asks for a streaming answer keeps one response open while the answ
 
 It settles what counts as one event, keeps the connection from looking idle while the upstream has nothing to send, and says how each kind of stream ends. The two kinds end differently, on purpose. A rewritten stream always ends with the sentinel, so a client of chat completions is never left with a connection that closes without an ending; when the stream fails, an event says so first. A pass-through stream ends as the upstream ended it, because the Responses protocol has no sentinel of its own and an invented one would corrupt it.
 
-What the events mean is not decided here. Which upstream event becomes which chat-completion chunk belongs to chat completions, and what a Responses event contains belongs to the Responses API. This capability is about the carriage only. A router does not carry streams itself: it forwards what a backend already sent.
+What the events mean is not decided here. Which upstream event becomes which chat-completion chunk belongs to chat completions, and what a Responses event contains belongs to the Responses API. This capability is about the carriage only, and only an event stream is carried. When the upstream answers with anything else, the answer belongs to upstream communication, which says the client gets it as it came. A router does not carry streams itself: it forwards what a backend already sent.
 
 ## Requirements
 
@@ -95,7 +95,7 @@ The proxy SHALL stop reading the upstream event stream once the client of that s
 The proxy SHALL send an event stream with content type `text/event-stream; charset=utf-8` and cache control `no-cache`.
 
 #### Scenario: Streamed chat completion
-- **WHEN** a client asks for a streamed chat completion and the upstream answers 200
+- **WHEN** a client asks for a streamed chat completion and the upstream answers with an event stream
 - **THEN** the response has content type `text/event-stream; charset=utf-8` and cache control `no-cache`
 
 #### Scenario: Streamed Responses answer
