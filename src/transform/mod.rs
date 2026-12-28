@@ -4,6 +4,7 @@ mod upstream;
 use std::collections::HashMap;
 
 use openai::{ChatCompletionChunk, ChunkChoice, ChunkDelta, FunctionDelta, ToolCallDelta, Usage};
+use serde_json::Value;
 use thiserror::Error;
 use upstream::EventEnvelope;
 
@@ -48,6 +49,11 @@ pub struct SSETransformer {
     pub tool_name_by_item_id: HashMap<String, String>,
     pub next_tool_index: usize,
     pub saw_tool_calls: bool,
+    /// A chunk carrying a finish reason has been produced for the current
+    /// answer. The relay reads it at end of stream: an upstream that closes
+    /// before this is true stopped early, and the stream must say so (#44).
+    /// Cleared by `response.created`, which starts a new answer.
+    pub finish_sent: bool,
     // ADR 006 §5 / Spike: per-response reasoning-capture counters, emitted as
     // tracing fields at `response.completed`. Observability only — they do not
     // affect emitted frames.
@@ -75,6 +81,7 @@ impl SSETransformer {
             tool_name_by_item_id: HashMap::new(),
             next_tool_index: 0,
             saw_tool_calls: false,
+            finish_sent: false,
             reasoning_items: 0,
             reasoning_encrypted_bytes: 0,
             reasoning_summary_present: false,
@@ -90,6 +97,7 @@ impl SSETransformer {
         self.tool_name_by_item_id.clear();
         self.next_tool_index = 0;
         self.saw_tool_calls = false;
+        self.finish_sent = false;
         self.reasoning_items = 0;
         self.reasoning_encrypted_bytes = 0;
         self.reasoning_summary_present = false;
@@ -276,7 +284,35 @@ impl SSETransformer {
         };
 
         let bytes = self.make_chunk(seq, ChunkDelta::default(), Some(finish), Some(usage))?;
+        self.finish_sent = true;
         Ok(TransformResult::Emitted(vec![bytes]))
+    }
+
+    /// Note that a chat-completion chunk the relay is passing through
+    /// unchanged carries a finish reason. Such a chunk completes the answer
+    /// as `response.completed` does, so a stream made only of them is not
+    /// cut short when the upstream closes after the finish chunk.
+    ///
+    /// The reason has to be a non-empty string. A chunk whose `finish_reason`
+    /// is null, empty or not a string says nothing about completion — the
+    /// `stream_options.include_usage` chunk has `"choices": []` and the one
+    /// that carries the reason before it is a different chunk. Treating either
+    /// as a finish reason would let a malformed stream end as complete.
+    pub fn note_pass_through_chunk(&mut self, chunk: &Value) {
+        let finished = chunk
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    choice
+                        .get("finish_reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(|reason| !reason.is_empty())
+                })
+            });
+        if finished {
+            self.finish_sent = true;
+        }
     }
 
     fn handle_reasoning(

@@ -255,6 +255,45 @@ async fn chat_streaming_keepalive_on_stalled_upstream() {
     assert!(collected.ends_with("data: [DONE]\n\n"), "got: {collected}");
 }
 
+#[tokio::test]
+async fn chat_streaming_reports_an_upstream_that_stops_before_the_answer_is_complete() {
+    // #44. The upstream opens the stream, sends part of an answer and closes
+    // cleanly: no completing event and no sentinel. The response is already
+    // open, so the only way to tell the client is inside the stream.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let upstream = MockUpstream::start(vec![MockResponse::Stream(rx)]).await;
+    let app = router(test_state(
+        &upstream.url,
+        Arc::new(StaticCredentials::new("tok", "acct")),
+    ));
+
+    let part = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n",
+    );
+    tx.send(Ok(Bytes::from(part))).await.unwrap();
+    drop(tx);
+
+    let resp = app
+        .oneshot(chat_request(json!({
+            "model": "gpt-5",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        })))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body = body_string(resp.into_body()).await;
+    assert!(body.contains(r#""content":"Hel""#), "body: {body}");
+    let error_start = body
+        .find("data: {\"error\":")
+        .expect("a stream error event before the sentinel");
+    let sentinel = body.find("data: [DONE]").expect("the sentinel");
+    assert!(error_start < sentinel, "body: {body}");
+    assert!(body.ends_with("\n\ndata: [DONE]\n\n"), "body: {body}");
+}
+
 // ---- chat completions: non-streaming (buffered) --------------------------------
 
 #[tokio::test]

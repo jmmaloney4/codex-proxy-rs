@@ -73,20 +73,69 @@ async fn rewrite_happy_path_ends_with_done_sentinel() {
 }
 
 #[tokio::test]
-async fn rewrite_appends_done_when_upstream_ends_without_sentinel() {
-    // garden#796: upstream dies after a delta with no [DONE]. Downstream must
-    // still see the sentinel.
-    let input = sse(&[CREATED, TEXT_DELTA]);
+async fn rewrite_ends_cleanly_when_the_upstream_closes_after_the_answer_is_complete() {
+    // The upstream omits its sentinel after the completing event. The client
+    // needs nothing but ours (garden#796).
+    let input = sse(&[CREATED, TEXT_DELTA, COMPLETED]);
     let (output, result) = run_rewrite(&input).await;
     result.expect("relay succeeds");
-    assert!(output.ends_with("data: [DONE]\n\n"), "output: {output}");
+
+    let frames = frames(&output);
+    // role chunk + content chunk + finish chunk + [DONE]
+    assert_eq!(frames.len(), 4, "output: {output}");
+    assert_eq!(frame_json(frames[2])["choices"][0]["finish_reason"], "stop");
+    assert_eq!(frames[3], "data: [DONE]");
+    assert!(!output.contains(r#""error""#), "output: {output}");
 }
 
 #[tokio::test]
-async fn rewrite_emits_done_for_empty_upstream() {
+async fn rewrite_reports_an_upstream_that_stops_before_the_answer_is_complete() {
+    // #44. The upstream closes cleanly after a delta, with no completing event
+    // and no sentinel. Before the fix the client got the sentinel and nothing
+    // else, so one waiting only for the sentinel read a cut-short answer as a
+    // complete one.
+    let input = sse(&[CREATED, TEXT_DELTA]);
+    let (output, result) = run_rewrite(&input).await;
+    let err = result.expect_err("the upstream stopped early");
+    assert!(
+        matches!(&err, RelayError::UpstreamRead(e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{err}"
+    );
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 4, "output: {output}");
+    // What the client had already received stays.
+    assert_eq!(
+        frame_json(frames[0])["choices"][0]["delta"]["role"],
+        "assistant"
+    );
+    assert_eq!(
+        frame_json(frames[1])["choices"][0]["delta"]["content"],
+        "Hello"
+    );
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[3], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_an_empty_upstream() {
+    // An event stream with no event in it is an answer that never arrived.
     let (output, result) = run_rewrite(b"").await;
-    result.expect("relay succeeds");
-    assert_eq!(output, "data: [DONE]\n\n");
+    let err = result.expect_err("the upstream stopped early");
+    assert!(
+        matches!(&err, RelayError::UpstreamRead(e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{err}"
+    );
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 2, "output: {output}");
+    // The one place the message text is pinned. #48 proposes to say which of
+    // the ways an answer can stop short happened; whoever does it must update
+    // this assertion with the message.
+    assert_eq!(
+        stream_error(&output),
+        "stream error: upstream closed the stream before the answer was complete"
+    );
+    assert_eq!(frames[1], "data: [DONE]");
 }
 
 #[tokio::test]
@@ -105,9 +154,11 @@ async fn rewrite_invalid_json_emits_error_event_then_done() {
 }
 
 #[tokio::test]
-async fn rewrite_stops_after_upstream_done() {
+async fn rewrite_ends_cleanly_when_the_upstream_sends_the_sentinel() {
     // Divergence from Go (documented in the module docs): nothing is relayed
-    // after [DONE] — it is always the final frame.
+    // after [DONE] — it is always the final frame. The upstream's own sentinel
+    // ends the stream cleanly even when no completing event came before it:
+    // the upstream said it was done.
     let input = sse(&[CREATED, "[DONE]", TEXT_DELTA]);
     let (output, result) = run_rewrite(&input).await;
     result.expect("relay succeeds");
@@ -118,7 +169,9 @@ async fn rewrite_stops_after_upstream_done() {
 
 #[tokio::test]
 async fn rewrite_passes_through_openai_chunks_unchanged() {
-    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[]}"#;
+    // A chunk that carries a finish reason completes the answer, so the
+    // upstream may then close without a sentinel.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
     let input = sse(&[chunk]);
     let (output, result) = run_rewrite(&input).await;
     result.expect("relay succeeds");
@@ -130,13 +183,120 @@ async fn rewrite_passes_through_openai_chunks_unchanged() {
 }
 
 #[tokio::test]
-async fn rewrite_ignores_typeless_non_chunk_json() {
-    // Go parity: valid JSON without a `type` is an unknown event — swallowed,
-    // not an error.
-    let input = sse(&[r#"{"object":"something.else","x":1}"#]);
+async fn rewrite_passes_through_a_chunk_with_an_unknown_type() {
+    // A chunk that carries a `type` the transformer does not know is swallowed
+    // by it, then relayed unchanged (Go parity). Its finish reason still
+    // completes the answer, so the upstream may close without a sentinel.
+    let chunk = r#"{"type":"response.something.else","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+    let input = sse(&[chunk]);
     let (output, result) = run_rewrite(&input).await;
     result.expect("relay succeeds");
-    assert_eq!(output, "data: [DONE]\n\n");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 2, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert_eq!(frames[1], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_passed_through_chunk_whose_finish_reason_is_empty() {
+    // A chunk that carries a finish reason which says nothing. Only a
+    // non-empty string completes the answer, so a malformed upstream cannot
+    // make a cut-short stream look complete with an empty reason.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[{"index":0,"delta":{},"finish_reason":""}]}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the upstream stopped early");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 3, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_passed_through_chunk_whose_choices_are_empty() {
+    // The `stream_options.include_usage` shape: a chunk with no choices. Its
+    // reason, when the stream has one, is on an earlier chunk; on its own it
+    // completes nothing.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the upstream stopped early");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 3, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_passed_through_stream_cut_before_its_finish_chunk() {
+    // The same rule for chunks the relay passes through: without a finish
+    // reason the answer is not complete.
+    let chunk = r#"{"object":"chat.completion.chunk","id":"chatcmpl-x","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}"#;
+    let input = sse(&[chunk]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the upstream stopped early");
+
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 3, "output: {output}");
+    assert_eq!(frames[0], format!("data: {chunk}"));
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_later_answer_cut_short_after_an_earlier_one_completed() {
+    // A completing event completes one answer. A second answer that begins in
+    // the same stream and stops early is still reported.
+    let input = sse(&[CREATED, TEXT_DELTA, COMPLETED, CREATED, TEXT_DELTA]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the second answer stopped early");
+    let frames = frames(&output);
+    // First answer: role + content + finish. Second: role + content, cut short.
+    assert_eq!(frames.len(), 7, "output: {output}");
+    assert_eq!(frame_json(frames[2])["choices"][0]["finish_reason"], "stop");
+    assert_eq!(
+        frame_json(frames[4])["choices"][0]["delta"]["content"],
+        "Hello"
+    );
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[6], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_reports_a_failed_answer_rather_than_a_complete_one() {
+    // `response.failed` is how the upstream says the answer failed. The
+    // transformer emits nothing for it, so the stream ends as one that stopped
+    // early: with a stream error event, not as a complete answer.
+    let failed = r#"{"type":"response.failed","sequence_number":99,"response":{"error":{"code":"server_error","message":"boom"}}}"#;
+    let input = sse(&[CREATED, failed]);
+    let (output, result) = run_rewrite(&input).await;
+    assert!(result.is_err(), "the answer failed");
+    let frames = frames(&output);
+    assert_eq!(frames.len(), 2, "output: {output}");
+    assert!(stream_error(&output).starts_with("stream error: "));
+    assert_eq!(frames[1], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn rewrite_ignores_typeless_non_chunk_json() {
+    // Go parity: valid JSON without a `type` is an unknown event — swallowed,
+    // not an error. A completing event follows so that the test is about that,
+    // not about the stream ending early.
+    let input = sse(&[r#"{"object":"something.else","x":1}"#, COMPLETED]);
+    let (output, result) = run_rewrite(&input).await;
+    result.expect("relay succeeds");
+    assert!(!output.contains(r#""error""#), "output: {output}");
+    assert_eq!(
+        content_values(&output),
+        Vec::<String>::new(),
+        "output: {output}"
+    );
+    assert_sentinel_last(&output);
 }
 
 // ---- rewrite relay: SSE framing edge cases ----------------------------------
@@ -461,14 +621,25 @@ fn assert_sentinel_last(output: &str) {
     );
 }
 
-/// The `content` of each chat-completion chunk frame in `output`, in order.
-/// `None` for a chunk with no content (the role chunk a delta stream opens
-/// with). The sentinel is not a chunk and is left out.
-fn content_frames(output: &str) -> Vec<Option<String>> {
+/// The `error` of the one stream error event in a rewritten `output`. Fails
+/// if there is not exactly one.
+fn stream_error(output: &str) -> String {
+    let errors: Vec<String> = frames(output)
+        .iter()
+        .filter(|frame| frame.starts_with("data: {"))
+        .filter_map(|frame| frame_json(frame)["error"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(errors.len(), 1, "output: {output}");
+    errors[0].clone()
+}
+
+/// The text of each chat-completion chunk in `output` that carries content, in
+/// order. The role chunk and the finish chunk carry none and are left out.
+fn content_values(output: &str) -> Vec<String> {
     frames(output)
         .iter()
         .filter(|frame| frame.starts_with("data: {"))
-        .map(|frame| {
+        .filter_map(|frame| {
             frame_json(frame)["choices"][0]["delta"]["content"]
                 .as_str()
                 .map(str::to_string)
@@ -550,13 +721,14 @@ async fn rewrite_reads_crlf_comments_and_multiline_data() {
         "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":80,\r\n",
         "data: \"item_id\":\"msg_123\",\"output_index\":1,\"content_index\":0,\"delta\":\"Hello\"}\r\n",
         "\r\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\r\n",
     );
     let (output, result) = run_rewrite(input.as_bytes()).await;
     result.expect("relay succeeds");
     assert_sentinel_last(&output);
     assert_eq!(
-        content_frames(&output),
-        vec![None, Some("Hello".to_string())],
+        content_values(&output),
+        vec!["Hello".to_string()],
         "output: {output}"
     );
 }
@@ -571,16 +743,17 @@ async fn pass_through_flushes_trailing_event_without_blank_line() {
 
 #[tokio::test]
 async fn rewrite_flushes_trailing_delta_event_without_blank_line() {
-    // The rewrite twin. A trailing `[DONE]` could not tell "the event was
-    // read" from "the end of the stream was seen": the sentinel would be
-    // written either way. A delta event that produces output can.
-    let input = format!("data: {TEXT_DELTA}");
+    // The rewrite twin, and now a stronger one: the unclosed event is the one
+    // that completes the answer, so if it were dropped the stream would be
+    // reported as cut short.
+    let input = format!("data: {TEXT_DELTA}\n\ndata: {COMPLETED}");
     let (output, result) = run_rewrite(input.as_bytes()).await;
     result.expect("relay succeeds");
     assert_sentinel_last(&output);
+    assert!(!output.contains(r#""error""#), "output: {output}");
     assert_eq!(
-        content_frames(&output),
-        vec![None, Some("Hello".to_string())],
+        content_values(&output),
+        vec!["Hello".to_string()],
         "output: {output}"
     );
 }
@@ -701,13 +874,20 @@ async fn rewrite_keepalive_counts_from_the_last_event_write() {
         "the keepalive is one interval after the last write, not after the relay started"
     );
 
+    // A completing event, so that the end of the stream is the subject of this
+    // test and not the truncation rule.
+    upstream_tx
+        .write_all(&sse(&[COMPLETED]))
+        .await
+        .expect("write completed");
     drop(upstream_tx);
     let mut rest = String::new();
     downstream_rx
         .read_to_string(&mut rest)
         .await
         .expect("read rest");
-    assert_eq!(rest, "data: [DONE]\n\n");
+    assert_sentinel_last(&rest);
+    assert!(!rest.contains(r#""error""#), "rest: {rest}");
     relay.await.expect("join").expect("relay succeeds");
 }
 
@@ -788,6 +968,10 @@ async fn rewrite_keepalive_inside_an_event_loses_nothing() {
         .write_all(tail.as_bytes())
         .await
         .expect("write rest");
+    upstream_tx
+        .write_all(&sse(&[COMPLETED]))
+        .await
+        .expect("write completed");
     drop(upstream_tx);
     let mut rest = String::new();
     downstream_rx
@@ -795,7 +979,7 @@ async fn rewrite_keepalive_inside_an_event_loses_nothing() {
         .await
         .expect("read rest");
     assert_sentinel_last(&rest);
-    assert_eq!(content_frames(&rest), vec![None, Some("Hello".to_string())]);
+    assert_eq!(content_values(&rest), vec!["Hello".to_string()]);
     relay.await.expect("join").expect("relay succeeds");
 }
 
