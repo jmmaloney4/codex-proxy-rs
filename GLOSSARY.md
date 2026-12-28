@@ -17,3 +17,11 @@ _Avoid_: server, node, pod
 **Router**:
 An instance of the proxy that sends each client request to one of several backends and returns its answer.
 _Avoid_: gateway, proxy mode
+
+**Admin key**:
+The one shared secret a client presents to reach the proxy's gated routes, from the `ADMIN_API_KEY` the proxy was started with.
+_Avoid_: API key, auth token, master key
+
+**Conversation**:
+A sequence of requests from one client about one thread of work, named by the proxy so that its turns can be kept together.
+_Avoid_: session, thread, chat
