@@ -277,10 +277,13 @@ where
                         last_write = Instant::now();
                     }
                     TransformResult::Swallowed => {
-                        if pass_through_openai_chunk(&mut downstream, &event)
-                            .await
-                            .map_err(RelayError::DownstreamWrite)?
+                        if let Ok(value) = serde_json::from_slice::<Value>(&event)
+                            && is_openai_chunk(&value)
                         {
+                            transformer.note_pass_through_chunk(&value);
+                            write_data_frame(&mut downstream, event.trim_ascii())
+                                .await
+                                .map_err(RelayError::DownstreamWrite)?;
                             last_write = Instant::now();
                         }
                     }
@@ -295,6 +298,7 @@ where
                 match serde_json::from_slice::<Value>(&event) {
                     Ok(value) if value.get("type").and_then(Value::as_str).is_none() => {
                         if is_openai_chunk(&value) {
+                            transformer.note_pass_through_chunk(&value);
                             write_data_frame(&mut downstream, event.trim_ascii())
                                 .await
                                 .map_err(RelayError::DownstreamWrite)?;
@@ -310,27 +314,25 @@ where
         }
     }
 
-    // Upstream ended without an explicit [DONE]: emit the sentinel anyway —
-    // the garden#796 fix.
+    // Upstream ended without an explicit [DONE]. When the answer is complete
+    // the sentinel is all the client needs — the garden#796 fix, and the
+    // client already has a finish reason. When it is not, the upstream stopped
+    // early: say so before the sentinel, or a client that waits only for the
+    // sentinel reads a cut-short answer as a complete one (#44; ADR 002 §3 says
+    // clients "can distinguish clean completion from error truncation", and a
+    // clean early close was the case it missed).
+    if !transformer.finish_sent {
+        const TRUNCATED: &str = "upstream closed the stream before the answer was complete";
+        terminate_with_error(&mut downstream, TRUNCATED).await;
+        return Err(RelayError::UpstreamRead(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            TRUNCATED,
+        )));
+    }
+
     write_data_frame(&mut downstream, b"[DONE]")
         .await
         .map_err(RelayError::DownstreamWrite)
-}
-
-/// Pass-through pass for swallowed events: Go probes the raw payload and
-/// relays OpenAI chunks unchanged. Returns whether a frame was written.
-async fn pass_through_openai_chunk<W: AsyncWrite + Unpin>(
-    downstream: &mut W,
-    event: &[u8],
-) -> std::io::Result<bool> {
-    let trimmed = event.trim_ascii();
-    if let Ok(value) = serde_json::from_slice::<Value>(trimmed)
-        && is_openai_chunk(&value)
-    {
-        write_data_frame(downstream, trimmed).await?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 /// Copy upstream SSE events downstream without transformation, port of Go

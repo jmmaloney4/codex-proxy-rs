@@ -229,11 +229,18 @@ async fn rewrite_reports_a_failed_answer_rather_than_a_complete_one() {
 #[tokio::test]
 async fn rewrite_ignores_typeless_non_chunk_json() {
     // Go parity: valid JSON without a `type` is an unknown event — swallowed,
-    // not an error.
-    let input = sse(&[r#"{"object":"something.else","x":1}"#]);
+    // not an error. A completing event follows so that the test is about that,
+    // not about the stream ending early.
+    let input = sse(&[r#"{"object":"something.else","x":1}"#, COMPLETED]);
     let (output, result) = run_rewrite(&input).await;
     result.expect("relay succeeds");
-    assert_eq!(output, "data: [DONE]\n\n");
+    assert!(!output.contains(r#""error""#), "output: {output}");
+    assert_eq!(
+        content_values(&output),
+        Vec::<String>::new(),
+        "output: {output}"
+    );
+    assert_sentinel_last(&output);
 }
 
 // ---- rewrite relay: SSE framing edge cases ----------------------------------
@@ -573,11 +580,13 @@ fn stream_error(output: &str) -> String {
 /// The `content` of each chat-completion chunk frame in `output`, in order.
 /// `None` for a chunk with no content (the role chunk a delta stream opens
 /// with). The sentinel is not a chunk and is left out.
-fn content_frames(output: &str) -> Vec<Option<String>> {
+/// The text of each chat-completion chunk in `output` that carries content, in
+/// order. The role chunk and the finish chunk carry none and are left out.
+fn content_values(output: &str) -> Vec<String> {
     frames(output)
         .iter()
         .filter(|frame| frame.starts_with("data: {"))
-        .map(|frame| {
+        .filter_map(|frame| {
             frame_json(frame)["choices"][0]["delta"]["content"]
                 .as_str()
                 .map(str::to_string)
@@ -659,13 +668,14 @@ async fn rewrite_reads_crlf_comments_and_multiline_data() {
         "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":80,\r\n",
         "data: \"item_id\":\"msg_123\",\"output_index\":1,\"content_index\":0,\"delta\":\"Hello\"}\r\n",
         "\r\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\r\n",
     );
     let (output, result) = run_rewrite(input.as_bytes()).await;
     result.expect("relay succeeds");
     assert_sentinel_last(&output);
     assert_eq!(
-        content_frames(&output),
-        vec![None, Some("Hello".to_string())],
+        content_values(&output),
+        vec!["Hello".to_string()],
         "output: {output}"
     );
 }
@@ -680,16 +690,17 @@ async fn pass_through_flushes_trailing_event_without_blank_line() {
 
 #[tokio::test]
 async fn rewrite_flushes_trailing_delta_event_without_blank_line() {
-    // The rewrite twin. A trailing `[DONE]` could not tell "the event was
-    // read" from "the end of the stream was seen": the sentinel would be
-    // written either way. A delta event that produces output can.
-    let input = format!("data: {TEXT_DELTA}");
+    // The rewrite twin, and now a stronger one: the unclosed event is the one
+    // that completes the answer, so if it were dropped the stream would be
+    // reported as cut short.
+    let input = format!("data: {TEXT_DELTA}\n\ndata: {COMPLETED}");
     let (output, result) = run_rewrite(input.as_bytes()).await;
     result.expect("relay succeeds");
     assert_sentinel_last(&output);
+    assert!(!output.contains(r#""error""#), "output: {output}");
     assert_eq!(
-        content_frames(&output),
-        vec![None, Some("Hello".to_string())],
+        content_values(&output),
+        vec!["Hello".to_string()],
         "output: {output}"
     );
 }
@@ -810,13 +821,20 @@ async fn rewrite_keepalive_counts_from_the_last_event_write() {
         "the keepalive is one interval after the last write, not after the relay started"
     );
 
+    // A completing event, so that the end of the stream is the subject of this
+    // test and not the truncation rule.
+    upstream_tx
+        .write_all(&sse(&[COMPLETED]))
+        .await
+        .expect("write completed");
     drop(upstream_tx);
     let mut rest = String::new();
     downstream_rx
         .read_to_string(&mut rest)
         .await
         .expect("read rest");
-    assert_eq!(rest, "data: [DONE]\n\n");
+    assert_sentinel_last(&rest);
+    assert!(!rest.contains(r#""error""#), "rest: {rest}");
     relay.await.expect("join").expect("relay succeeds");
 }
 
@@ -897,6 +915,10 @@ async fn rewrite_keepalive_inside_an_event_loses_nothing() {
         .write_all(tail.as_bytes())
         .await
         .expect("write rest");
+    upstream_tx
+        .write_all(&sse(&[COMPLETED]))
+        .await
+        .expect("write completed");
     drop(upstream_tx);
     let mut rest = String::new();
     downstream_rx
@@ -904,7 +926,7 @@ async fn rewrite_keepalive_inside_an_event_loses_nothing() {
         .await
         .expect("read rest");
     assert_sentinel_last(&rest);
-    assert_eq!(content_frames(&rest), vec![None, Some("Hello".to_string())]);
+    assert_eq!(content_values(&rest), vec!["Hello".to_string()]);
     relay.await.expect("join").expect("relay succeeds");
 }
 
